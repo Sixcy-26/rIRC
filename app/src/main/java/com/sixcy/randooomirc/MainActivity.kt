@@ -22,6 +22,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -41,6 +44,7 @@ import com.sixcy.randooomirc.ui.chat.RircChatRoute
 import com.sixcy.randooomirc.ui.chat.RircMediaStore
 import com.sixcy.randooomirc.ui.chat.RircViewModel
 import com.sixcy.randooomirc.ui.theme.RIRCTheme
+import com.sixcy.randooomirc.ui.update.RircUpdateGateScreen
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,7 +106,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             RIRCTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
+                var updateGatePassed by remember { mutableStateOf(false) }
                 when {
+                    !updateGatePassed -> {
+                        RircUpdateGateScreen(onUpToDate = { updateGatePassed = true })
+                    }
                     !state.isLoggedIn -> {
                         RircAuthScreen(
                             state = state.auth,
@@ -141,6 +149,17 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             onPickAvatar = { launchAvatarPicker() },
                             onPickChatMedia = { launchChatMediaPicker() },
+                            onCheckUpdate = { viewModel.checkForAppUpdate(applicationContext, force = true) },
+                            onOpenUpdateRelease = { viewModel.openAppUpdateRelease(applicationContext) },
+                            onDismissUpdate = { viewModel.dismissAppUpdate(applicationContext) },
+                            onCopyUpdateSha = {
+                                val sha = state.updateSha256
+                                if (sha.isNotBlank()) {
+                                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("sha256 rirc", sha))
+                                    Toast.makeText(this, "SHA-256 disalin", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
                     }
                 }

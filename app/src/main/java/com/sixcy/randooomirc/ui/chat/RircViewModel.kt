@@ -1326,6 +1326,55 @@ Tip: ketik pesan biasa lalu kirim untuk ngobrol di room aktif."""
         return sdf.format(Date(epochSec * 1000))
     }
 
+    fun checkForAppUpdate(context: android.content.Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val minIntervalMs = 6L * 60L * 60L * 1000L // 6 jam
+        if (!force && !com.sixcy.randooomirc.update.RircUpdateChecker.shouldCheckNow(context, minIntervalMs)) {
+            return
+        }
+        if (_uiState.value.isCheckingUpdate) return
+        _uiState.update { it.copy(isCheckingUpdate = true) }
+        viewModelScope.launch {
+            val current = com.sixcy.randooomirc.update.RircUpdateChecker.getCurrentVersionName(context)
+            val info = com.sixcy.randooomirc.update.RircUpdateChecker.checkForUpdate(current)
+            com.sixcy.randooomirc.update.RircUpdateChecker.markChecked(context)
+            val dismissedVersion = context.getSharedPreferences("rirc_update_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("dismissed_version", "") ?: ""
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdate = false,
+                    updateAvailable = info.hasUpdate,
+                    updateLatestVersion = info.latestVersionName,
+                    updateNotes = info.releaseNotes.take(800),
+                    updateReleaseUrl = info.releaseUrl,
+                    updateSha256 = info.apkSha256.orEmpty(),
+                    updateDismissedTag = dismissedVersion,
+                )
+            }
+            // tampilkan log status sekali saat ada update baru yang belum ditutup
+            if (info.hasUpdate && info.latestVersionName.isNotBlank() && dismissedVersion != info.latestVersionName) {
+                appendSystem("Pembaruan rIRC tersedia: v${info.latestVersionName}. Buka Pengaturan > Pembaruan aplikasi untuk lihat detail.")
+            }
+        }
+    }
+
+    fun dismissAppUpdate(context: android.content.Context) {
+        val version = _uiState.value.updateLatestVersion
+        val prefs = context.getSharedPreferences("rirc_update_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("dismissed_version", version).apply()
+        _uiState.update { it.copy(updateDismissedTag = version) }
+    }
+
+    fun openAppUpdateRelease(context: android.content.Context) {
+        val url = _uiState.value.updateReleaseUrl.ifBlank { com.sixcy.randooomirc.update.RircUpdateChecker.RELEASES_PAGE }
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            appendSystem("Tidak bisa membuka halaman rilis. Coba lagi nanti.")
+        }
+    }
     companion object {
         fun createInitialState(): RircUiState {
             val tabs = listOf(

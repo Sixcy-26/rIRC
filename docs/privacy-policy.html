@@ -1,0 +1,63 @@
+﻿<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kebijakan Privasi - Randooom IRC (rIRC)</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; line-height: 1.6; color: #132E54; background: #F4F7FB; }
+    h1,h2 { color: #0B1F3A; }
+    .card { background: #FFFFFF; border: 1px solid #d7e2ef; border-radius: 10px; padding: 16px; margin: 16px 0; }
+    code { background: #eef4fb; padding: 2px 4px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Kebijakan Privasi — Randooom IRC (rIRC)</h1>
+  <p><strong>Terakhir diperbarui:</strong> 2026-12-28</p>
+
+  <div class="card">
+    <h2>Ringkasan</h2>
+    <p>Randooom IRC (rIRC) adalah aplikasi chat mandiri (<code>com.sixcy.randooomirc</code>) yang terpisah dari Randooom 2.0. Aplikasi ini dirancang untuk komunikasi lewat protokol Nostr dengan kontrol yang sederhana.</p>
+  </div>
+
+  <div class="card">
+    <h2>Data yang Diproses</h2>
+    <ul>
+      <li><strong>Identitas Nostr:</strong> kunci publik (npub/hex) digunakan untuk identitas dan verifikasi pesan. rIRC tidak menampilkan atau mencatat kunci privat (<code>nsec</code>).</li>
+      <li><strong>Pesan chat:</strong> pesan, reaksi, dan permintaan hapus yang Anda kirim/terima diproses untuk ditampilkan di aplikasi.</li>
+      <li><strong>Data teknis diagnostik:</strong> status koneksi relay, counter EVENT/EOSE/OK/CLOSED, dan pengaturan ambil pesan (since/limit) dapat ditampilkan di layar Diagnostik.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Server Obrolan / Relay Pihak Ketiga</h2>
+    <p>rIRC terhubung ke relay Nostr yang Anda gunakan (secara bawaan dapat mencakup relay publik seperti <code>wss://relay.damus.io</code>, <code>wss://nos.lol</code>, <code>wss://relay.nostr.band</code>). Pesan yang dikirim ke relay publik dapat diteruskan/disimpan oleh operator relay sesuai kebijakan relay masing-masing.</p>
+    <p>rIRC melakukan verifikasi ID/signature event sebelum menampilkan pesan, dan menerapkan filter/moderasi sisi klien (mis. “Sembunyikan untuk saya”) tanpa mengklaim penghapusan paksa di relay publik.</p>
+  </div>
+
+  <div class="card">
+    <h2>Signer Lokal & Kode Cadangan</h2>
+    <p>rIRC menggunakan signer lokal Nostr di dalam aplikasi. Kunci lokal disimpan secara terisolasi per-UID di penyimpanan aplikasi perangkat. Saat Anda membuat kode cadangan, rIRC mengenkripsi data pemulihan dengan password/PIN yang Anda pilih (format <code>RIRC_BK1:...</code>). Password/PIN tidak disimpan oleh rIRC.</p>
+  </div>
+
+  <div class="card">
+    <h2>Penyimpanan Lokal Per-UID</h2>
+    <p>Cache/status sesi disimpan secara lokal di perangkat dan dipisahkan per UID. Saat UID kosong/logout atau akun diganti, rIRC mereset state sesi (cache pesan, tombstone, blocklist/filter lokal, dan status koneksi) untuk mencegah kebocoran data antar akun.</p>
+    <p>Media chat (jika digunakan) disimpan di penyimpanan aplikasi per-UID (mis. <code>filesDir/chat_media/&lt;uid&gt;/</code>) dengan fallback URI konten bila diperlukan.</p>
+  </div>
+
+  <div class="card">
+    <h2>Keamanan</h2>
+    <ul>
+      <li>Tidak mencatat <code>nsec</code>, password/PIN, kode cadangan penuh, atau payload sensitif ke log.</li>
+      <li>Event Nostr yang tidak lolos verifikasi ID/signature dibuang.</li>
+      <li>Moderasi publik bersifat client-side (bukan kendali paksa atas relay pihak ketiga).</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Kontak</h2>
+    <p>Untuk pertanyaan privasi, hubungi pengelola proyek Randooom IRC melalui halaman repositori GitHub rIRC.</p>
+  </div>
+</body>
+</html>

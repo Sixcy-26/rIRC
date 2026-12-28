@@ -129,6 +129,10 @@ fun RircChatRoute(
     onToggleNotifSound: () -> Unit = {},
     onToggleNotifVibrate: () -> Unit = {},
     onToggleNotifCuyVibrate: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateRelease: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
+    onCopyUpdateSha: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -173,6 +177,10 @@ fun RircChatRoute(
         onClearSpamInActiveRoom = viewModel::onClearSpamInActiveRoom,
         onOpenMedia = viewModel::onOpenMediaViewer,
         onCloseMediaViewer = viewModel::onCloseMediaViewer,
+        onCheckUpdate = onCheckUpdate,
+        onOpenUpdateRelease = onOpenUpdateRelease,
+        onDismissUpdate = onDismissUpdate,
+        onCopyUpdateSha = onCopyUpdateSha,
         modifier = modifier,
     )
 }
@@ -219,6 +227,10 @@ fun RircChatScreen(
     onToggleNotifSound: () -> Unit = {},
     onToggleNotifVibrate: () -> Unit = {},
     onToggleNotifCuyVibrate: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateRelease: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
+    onCopyUpdateSha: () -> Unit = {},
     onClearSpamInActiveRoom: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -476,6 +488,10 @@ fun RircChatScreen(
                 onToggleNotifSound = onToggleNotifSound,
                 onToggleNotifVibrate = onToggleNotifVibrate,
                 onToggleNotifCuyVibrate = onToggleNotifCuyVibrate,
+                onCheckUpdate = onCheckUpdate,
+                onOpenUpdateRelease = onOpenUpdateRelease,
+                onDismissUpdate = onDismissUpdate,
+                onCopyUpdateSha = onCopyUpdateSha,
             )
         }
 
@@ -1201,6 +1217,10 @@ private fun SettingsOverlay(
     onToggleNotifSound: () -> Unit = {},
     onToggleNotifVibrate: () -> Unit = {},
     onToggleNotifCuyVibrate: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
+    onOpenUpdateRelease: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
+    onCopyUpdateSha: () -> Unit = {},
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
@@ -1232,6 +1252,27 @@ private fun SettingsOverlay(
         Text("Server Obrolan", style = IrcMonospaceSmallStyle, color = RircMuted)
         Text(state.activeRelayLabel.ifBlank { "Server Obrolan" }, style = IrcMonospaceSmallStyle, color = RircOffWhite)
 
+        Text("Pembaruan Aplikasi", style = IrcMonospaceSmallStyle, color = RircMuted)
+        if (state.isCheckingUpdate) {
+            Text("Memeriksa pembaruan...", style = IrcMonospaceSmallStyle, color = RircOffWhite)
+        } else if (state.updateAvailable && state.updateDismissedTag != state.updateLatestVersion) {
+            Text("Versi baru tersedia: v${state.updateLatestVersion}", style = IrcMonospaceSmallStyle, color = RircWhite)
+            if (state.updateSha256.isNotBlank()) {
+                Text("SHA-256: ${state.updateSha256.take(16)}...", style = IrcMonospaceSmallStyle, color = RircMuted)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onOpenUpdateRelease, colors = ButtonDefaults.buttonColors(containerColor = RircRed, contentColor = RircWhite)) { Text("Buka Rilis") }
+                Button(onClick = onDismissUpdate, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Tutup") }
+            }
+        } else {
+            Text("Aplikasi sudah versi terbaru atau belum ada info baru.", style = IrcMonospaceSmallStyle, color = RircOffWhite)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onCheckUpdate, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Cek Pembaruan") }
+            if (state.updateSha256.isNotBlank()) {
+                Button(onClick = onCopyUpdateSha, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Salin SHA-256") }
+            }
+        }
         Text("Lainnya", style = IrcMonospaceSmallStyle, color = RircMuted)
         Button(onClick = onOpenPrivacy, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite), modifier = Modifier.fillMaxWidth()) { Text("Kebijakan Privasi") }
         Button(onClick = onOpenDiagnostics, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite), modifier = Modifier.fillMaxWidth()) { Text("Diagnostik") }

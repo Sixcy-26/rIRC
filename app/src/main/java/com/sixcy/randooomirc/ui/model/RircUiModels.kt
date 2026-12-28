@@ -237,6 +237,15 @@ data class RircUiState(
     val notifSoundEnabled: Boolean = true,
     val notifVibrateEnabled: Boolean = true,
     val notifCuyVibrateEnabled: Boolean = true,
+
+    // Pembaruan aplikasi (GitHub Releases)
+    val updateAvailable: Boolean = false,
+    val updateLatestVersion: String = "",
+    val updateNotes: String = "",
+    val updateReleaseUrl: String = "",
+    val updateSha256: String = "",
+    val updateDismissedTag: String = "",
+    val isCheckingUpdate: Boolean = false,
 ) {
     val visibleUsers: List<ChatUser> = users
         .filterNot { it.isBlockedByMe }
