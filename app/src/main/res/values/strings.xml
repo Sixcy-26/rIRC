@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">rIRC</string>
+    <string name="app_title">Randooom IRC</string>
+    <string name="status_server">Server Obrolan</string>
+    <string name="status_connected">Terhubung</string>
+    <string name="status_connecting">Menyambungkan...</string>
+    <string name="status_disconnected">Terputus</string>
+    <string name="action_change_server">Ganti server</string>
+    <string name="action_search">Cari</string>
+    <string name="action_toggle_users">Daftar pengguna</string>
+    <string name="action_send">Kirim</string>
+    <string name="action_cuy">CUY!!</string>
+    <string name="action_camera">Kamera</string>
+    <string name="input_hint">Tulis pesan atau perintah...</string>
+    <string name="tab_status">Status</string>
+    <string name="tab_indonesia">#indonesia</string>
+    <string name="tab_bantuan">#bantuan</string>
+    <string name="tab_dm">DM</string>
+    <string name="empty_chat_title">Belum ada pesan</string>
+    <string name="empty_chat_body">Mulai obrolan atau kirim perintah seperti /help.</string>
+    <string name="loading_chat">Memuat percakapan...</string>
+    <string name="error_chat_title">Gagal memuat obrolan</string>
+    <string name="error_chat_body">Periksa koneksi server obrolan, lalu coba lagi.</string>
+    <string name="action_retry">Coba lagi</string>
+    <string name="users_title">Pengguna</string>
+    <string name="users_empty">Belum ada pengguna aktif.</string>
+    <string name="action_whois">Lihat profil</string>
+    <string name="action_dm">Pesan pribadi</string>
+    <string name="action_hide_for_me">Sembunyikan untuk saya</string>
+    <string name="label_you">Anda</string>
+</resources>

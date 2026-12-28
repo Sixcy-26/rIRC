@@ -1,0 +1,27 @@
+﻿*.iml
+.gradle
+/local.properties
+/.idea/
+/.kotlin/
+/build
+/captures
+.externalNativeBuild
+.cxx
+.DS_Store
+
+# Signing / secrets
+*.jks
+*.keystore
+*.pem
+*.p12
+keystore.properties
+google-services.json
+service-account*.json
+
+# Local backup / sensitive exports
+*.rirc
+*.salty
+
+# Local tooling noise
+generate_all_mipmaps.ps1
+generate_icon.ps1
