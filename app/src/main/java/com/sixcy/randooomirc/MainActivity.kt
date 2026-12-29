@@ -33,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import com.sixcy.randooomirc.auth.NostrKeyVault
 import com.sixcy.randooomirc.auth.RircAuthStore
 import com.sixcy.randooomirc.data.ChatRepository
+import com.sixcy.randooomirc.data.RircLocalChatStore
 import com.sixcy.randooomirc.nostr.NostrEventValidator
 import com.sixcy.randooomirc.nostr.OkHttpNostrRelayClient
 import com.sixcy.randooomirc.nostr.crypto.Bip340SchnorrVerifier
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     relayClient = relayClient,
                     validator = validator,
                     baseMediaDir = File(filesDir, "chat_media"),
+                    localStore = RircLocalChatStore(File(filesDir, "chat_state")),
                 )
                 val authStore = RircAuthStore(applicationContext)
                 val keyVault = NostrKeyVault(applicationContext)
@@ -226,6 +228,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Saat kembali ke foreground, reset backoff hanya jika jaringan tersedia.
         viewModel.onAppResume(isOnline = isNetworkAvailable())
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.flushPersistence()
     }
 
     override fun onDestroy() {

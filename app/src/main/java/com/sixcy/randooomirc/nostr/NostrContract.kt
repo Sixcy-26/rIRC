@@ -29,6 +29,7 @@ package com.sixcy.randooomirc.nostr
 object NostrKinds {
     const val METADATA = 0
     const val TEXT_NOTE = 1
+    const val DM_ENCRYPTED = 4
     const val DELETE = 5
     const val REACTION = 7
 }

@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object RircUpdateChecker {
-    const val RELEASES_API = "https://api.github.com/repos/Sixcy-26/Randooom-IRC/releases/latest"
+    const val RELEASES_API = "https://api.github.com/repos/Sixcy-26/rIRC/releases/latest"
     const val RELEASES_PAGE = "https://github.com/Sixcy-26/rIRC/releases"
     private const val PREFS = "rirc_update_prefs"
     private const val KEY_LAST_NOTIFIED_TAG = "last_notified_tag"
@@ -22,6 +22,7 @@ object RircUpdateChecker {
         val releaseUrl: String,
         val apkSha256: String?,
         val apkDownloadUrl: String = "",
+        val checkError: String? = null,
     )
 
     fun getCurrentVersionName(context: Context): String {
@@ -47,21 +48,32 @@ object RircUpdateChecker {
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "rIRC-update-check")
-                connectTimeout = 7000
-                readTimeout = 7000
+                connectTimeout = 10000
+                readTimeout = 10000
             }
             try {
-                if (conn.responseCode != 200) {
-                    return@withContext UpdateInfo(false, "", currentVersionName, "", RELEASES_PAGE, null)
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }
+                    .orEmpty()
+                if (code !in 200..299) {
+                    val msg = when (code) {
+                        404 -> "Rilis belum ditemukan."
+                        403 -> "Akses cek pembaruan dibatasi (HTTP 403)."
+                        else -> "Gagal cek pembaruan (HTTP $code)."
+                    }
+                    return@withContext UpdateInfo(false, "", currentVersionName, "", RELEASES_PAGE, null, checkError = msg)
                 }
-                val json = conn.inputStream.bufferedReader().use { it.readText() }
-                parseReleaseJson(json, currentVersionName)
+                if (body.isBlank()) {
+                    return@withContext UpdateInfo(false, "", currentVersionName, "", RELEASES_PAGE, null, checkError = "Respons pembaruan kosong.")
+                }
+                parseReleaseJson(body, currentVersionName)
             } finally {
                 try { conn.disconnect() } catch (_: Exception) {}
             }
         } catch (_: Exception) {
-            // Offline / timeout / parse error: fallback aman, tidak memblokir chat.
-            UpdateInfo(false, "", currentVersionName, "", RELEASES_PAGE, null)
+            // Offline / timeout / parse error: jangan blokir, tapi beri info error untuk UI.
+            UpdateInfo(false, "", currentVersionName, "", RELEASES_PAGE, null, checkError = "Tidak bisa terhubung ke server pembaruan.")
         }
     }
 
@@ -97,13 +109,15 @@ object RircUpdateChecker {
     }
 
     internal fun extractApkDownloadUrl(json: String): String {
-        // Cari asset APK pertama dari JSON release (tanpa parser JSON penuh).
-        val assetRegex = Regex("""\{[^{}]*"name"\s*:\s*"([^"]+\.apk)"[^{}]*\}""", RegexOption.IGNORE_CASE)
-        val match = assetRegex.find(json) ?: return ""
-        val block = match.value
-        val urlRegex = Regex(""""browser_download_url"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        val raw = urlRegex.find(block)?.groupValues?.getOrNull(1).orEmpty()
-        return raw.replace("\\/", "/")
+        // Cari URL download APK dari asset release (tanpa parser JSON penuh).
+        // GitHub API bisa menyertakan objek nested (mis. uploader), jadi jangan andalkan blok asset tunggal.
+        val urlRegex = Regex(""""browser_download_url"\s*:\s*"((?:\\.|[^"\\])*(?:\\.apk))"""", RegexOption.IGNORE_CASE)
+        val raw = urlRegex.find(json)?.groupValues?.getOrNull(1).orEmpty()
+        if (raw.isNotBlank()) return raw.replace("\\/", "/")
+
+        // Fallback: ambil URL apk dari field apa pun.
+        val loose = Regex(""""((?:https?:\\?/\\?/[^"\\\s]+?\\.apk))"""", RegexOption.IGNORE_CASE)
+        return loose.find(json)?.groupValues?.getOrNull(1).orEmpty().replace("\\/", "/")
     }
 
     fun downloadApk(context: Context, url: String, onProgress: (Int) -> Unit): java.io.File {

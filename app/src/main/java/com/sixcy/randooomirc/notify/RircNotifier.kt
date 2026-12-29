@@ -19,6 +19,7 @@ import com.sixcy.randooomirc.R
 object RircNotifier {
     const val CHANNEL_CHAT = "rirc_chat_msg"
     const val CHANNEL_CUY = "rirc_cuy_alert"
+    const val CHANNEL_SERVICE = "rirc_connection_service"
 
     val CUY_VIBRATION_PATTERN = RircNotificationRules.CUY_VIBRATION_PATTERN
     private val NORMAL_VIBRATION_PATTERN = RircNotificationRules.NORMAL_VIBRATION_PATTERN
@@ -44,8 +45,15 @@ object RircNotifier {
             vibrationPattern = CUY_VIBRATION_PATTERN
             setSound(soundUri, audioAttrs)
         }
+        val service = NotificationChannel(CHANNEL_SERVICE, "Koneksi rIRC", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Menjaga koneksi chat tetap aktif"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
         nm.createNotificationChannel(chat)
         nm.createNotificationChannel(cuy)
+        nm.createNotificationChannel(service)
     }
 
     fun canPost(context: Context): Boolean {

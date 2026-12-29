@@ -35,6 +35,15 @@ object Bip340 {
         return bytesToHex(bytesOf(p.x))
     }
 
+    fun sharedSecretX(privateKeyHex: String, pubKeyXHex: String): ByteArray {
+        val d = normalizePrivateKey(hexToBytes(privateKeyHex))
+        val x = BigInteger(1, hexToBytes(pubKeyXHex.lowercase()))
+        val p = liftX(x) ?: throw IllegalArgumentException("Pubkey tidak valid untuk ECDH.")
+        val shared = multiply(p, d)
+        if (shared.infinity) throw IllegalArgumentException("Shared secret tidak valid.")
+        return bytesOf(shared.x)
+    }
+
     fun sign(messageHashHex: String, privateKey32: ByteArray, auxRand32: ByteArray? = null): String {
         val msg = hexToBytes(messageHashHex.lowercase())
         require(msg.size == 32) { "Message hash harus 32 byte." }

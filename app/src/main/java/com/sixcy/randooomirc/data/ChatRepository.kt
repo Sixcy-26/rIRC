@@ -1,5 +1,6 @@
 package com.sixcy.randooomirc.data
 
+import com.sixcy.randooomirc.auth.RircAuthStore
 import com.sixcy.randooomirc.nostr.NostrEvent
 import com.sixcy.randooomirc.nostr.NostrEventValidator
 import com.sixcy.randooomirc.nostr.NostrFilter
@@ -14,6 +15,7 @@ import com.sixcy.randooomirc.nostr.RircNostrDefaults
 import com.sixcy.randooomirc.ui.model.ChatMessage
 import com.sixcy.randooomirc.ui.model.ChatMessageKind
 import com.sixcy.randooomirc.ui.model.ChatUser
+import com.sixcy.randooomirc.ui.model.MessageDeliveryStatus
 import com.sixcy.randooomirc.ui.model.ReplyPreview
 import com.sixcy.randooomirc.ui.model.UserRole
 import java.io.File
@@ -25,6 +27,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +38,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 data class HiddenMessageEntry(
     val eventId: String,
@@ -53,11 +60,16 @@ class ChatRepository(
     private val baseMediaDir: File,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val localStore: RircLocalChatStore? = null,
 ) {
     private val mutex = Mutex()
+    private val metadataJson = Json { ignoreUnknownKeys = true }
 
     private val _activeUid = MutableStateFlow<String?>(null)
     val activeUid: StateFlow<String?> = _activeUid.asStateFlow()
+
+    @Volatile
+    var dmDecryptor: ((NostrEvent) -> String?)? = null
 
     val relayConnectionStates: StateFlow<Map<String, RelayConnectionState>> = relayClient.connectionStates
     val relayStats: StateFlow<RelayStats> = (relayClient as? OkHttpNostrRelayClient)?.stats
@@ -68,6 +80,7 @@ class ChatRepository(
     private val messagesById = linkedMapOf<String, NostrEvent>()
     private val optimisticByLocalId = linkedMapOf<String, ChatMessage>()
     private val optimisticChannelByLocalId = mutableMapOf<String, String>() // localId/eventId -> channel tag
+    private val acceptedPublishIds = mutableSetOf<String>() // event ids accepted by at least one relay
     private val deletedIds = mutableSetOf<String>()
     private val tombstonesByTargetId = linkedMapOf<String, Tombstone>() // targetId -> tombstone
     private val hiddenByMe = mutableSetOf<String>() // event ids hidden client-side
@@ -77,10 +90,20 @@ class ChatRepository(
     private val seenEventIds = linkedSetOf<String>()
     private val requestedMetadataPubkeys = mutableSetOf<String>()
     private val recentAuthorEvents = mutableMapOf<String, MutableList<Pair<Long, String>>>() // pubkey -> (ts, normalized)
-    private val displayNameByPubKey = mutableMapOf<String, String>() // pubkey -> nick/name
+    private val displayNameByPubKey = mutableMapOf<String, String>() // pubkey(lower) -> nick/name
+    private val metadataCreatedAtByPubKey = mutableMapOf<String, Long>() // pubkey(lower) -> latest kind 0 createdAt
+    private val lastSeenByPubKey = mutableMapOf<String, Long>() // pubkey(lower) -> last seen epoch sec
     private val metadataRequestedPubKeys = mutableSetOf<String>()
+    @Volatile private var ownPubKey: String? = null
+    @Volatile private var ownNick: String? = null
+    private var persistJob: kotlinx.coroutines.Job? = null
 
     private data class Tombstone(val authorPubKey: String, val storedAtSec: Long)
+    private data class ParsedProfileMetadata(
+        val nick: String? = null,
+        val location: String? = null,
+        val avatarUrl: String? = null,
+    )
 
     private val _channelMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
     private val _users = MutableStateFlow<List<ChatUser>>(emptyList())
@@ -129,7 +152,14 @@ class ChatRepository(
         }
     }
 
-    suspend fun appendDirectMessage(peerNick: String, content: String, isMine: Boolean, senderNick: String) {
+    suspend fun appendDirectMessage(
+        peerNick: String,
+        content: String,
+        isMine: Boolean,
+        senderNick: String,
+        mediaUrl: String? = null,
+        mediaLocalPath: String? = null,
+    ) {
         val now = System.currentTimeMillis() / 1000
         val isPk = com.sixcy.randooomirc.ui.model.RircTabKey.DirectMessage.isHexPubKey(peerNick)
         val keyObj = if (isPk) {
@@ -151,9 +181,12 @@ class ChatRepository(
                     isMine = isMine,
                     isAction = false,
                     replyTo = null,
+                    mediaUrl = mediaUrl,
+                    mediaLocalPath = mediaLocalPath,
                 )
             )
             publishConversationRowsLocked()
+            schedulePersistLocked()
         }
     }
 
@@ -168,6 +201,7 @@ class ChatRepository(
             pkRows.clear()
             pkRows.addAll(merged)
             publishConversationRowsLocked()
+            schedulePersistLocked()
         }
     }
     fun start() {
@@ -205,8 +239,9 @@ class ChatRepository(
         relayClient.subscribe("channel-$channel", filters)
     }
 
-    suspend fun requestProfileMetadata(pubkeyHex: String, sinceEpochSec: Long = (System.currentTimeMillis() / 1000) - RircNostrDefaults.DEFAULT_SINCE_SECONDS) {
+    suspend fun requestProfileMetadata(pubkeyHex: String, sinceEpochSec: Long? = null) {
         val pk = pubkeyHex.trim().lowercase()
+        if (pk.isBlank()) return
         val shouldRequest = mutex.withLock { requestedMetadataPubkeys.add(pk) }
         if (!shouldRequest) return
         val filter = NostrFilter(
@@ -218,6 +253,41 @@ class ChatRepository(
         relayClient.subscribe("whois-${pk.take(12)}", listOf(filter))
     }
 
+    /**
+     * Meminta ulang metadata kind 0 untuk pubkey yang nama aslinya belum diketahui
+     * (misalnya saat relay baru terhubung setelah aplikasi dibuka).
+     */
+    suspend fun retryUnresolvedMetadata() {
+        val missing = mutex.withLock {
+            val authors = mutableSetOf<String>()
+            messagesById.values.forEach { authors.add(it.pubkey.lowercase()) }
+            _users.value.forEach { authors.add(it.pubKey.lowercase()) }
+            val unresolved = authors.filter { pk ->
+                pk.length == 64 &&
+                    !isOwnPubKey(pk) &&
+                    RircAuthStore.isPlaceholderDisplayName(displayNameByPubKey[pk].orEmpty())
+            }
+            unresolved.forEach {
+                requestedMetadataPubkeys.remove(it)
+                metadataRequestedPubKeys.remove(it)
+            }
+            unresolved.take(50)
+        }
+        missing.forEach { pk ->
+            runCatching { requestProfileMetadata(pk, sinceEpochSec = null) }
+        }
+    }
+
+    suspend fun subscribeDirectMessages(pubkeyHex: String, sinceEpochSec: Long) {
+        val pk = pubkeyHex.trim().lowercase()
+        if (pk.isBlank()) return
+        val filters = listOf(
+            NostrFilter(kinds = listOf(NostrKinds.DM_ENCRYPTED), authors = listOf(pk), since = sinceEpochSec, limit = RircNostrDefaults.MAX_TIMELINE_LIMIT),
+            NostrFilter(kinds = listOf(NostrKinds.DM_ENCRYPTED), pTags = listOf(pk), since = sinceEpochSec, limit = RircNostrDefaults.MAX_TIMELINE_LIMIT),
+        )
+        relayClient.subscribe("dm-$pk".take(20), filters)
+    }
+
     suspend fun closeChannelSubscription(channel: String) {
         relayClient.closeSubscription("channel-$channel")
     }
@@ -226,21 +296,160 @@ class ChatRepository(
         val normalized = uid?.trim()?.takeIf { it.isNotEmpty() }
         val current = _activeUid.value
         if (current == normalized) return
+        flushPersistence()
         clearLocalStateForUid(current)
         _activeUid.value = normalized
-        // Pastikan folder media per-UID terisolasi (atau fallback aman).
+        // Pastikan folder media per-UID terisolasi (atau fallback aman) dan pulihkan state lokal.
         if (normalized != null) {
             withContext(ioDispatcher) {
                 resolveMediaDir(normalized).mkdirs()
             }
+            restoreLocalStateForUid(normalized)
+        }
+    }
+
+    suspend fun flushPersistence() {
+        val uid = _activeUid.value ?: return
+        val store = localStore ?: return
+        persistJob?.cancel()
+        persistJob = null
+        val snapshot = mutex.withLock { buildSnapshotLocked() }
+        withContext(ioDispatcher) {
+            store.save(uid, snapshot)
+        }
+    }
+
+    private fun schedulePersistLocked() {
+        val uid = _activeUid.value ?: return
+        val store = localStore ?: return
+        persistJob?.cancel()
+        persistJob = scope.launch(ioDispatcher) {
+            delay(300L)
+            val snapshot = mutex.withLock {
+                if (_activeUid.value != uid) return@withLock null
+                buildSnapshotLocked()
+            } ?: return@launch
+            store.save(uid, snapshot)
+        }
+    }
+
+    private fun buildSnapshotLocked(): PersistedChatSnapshot {
+        val events = messagesById.values
+            .sortedBy { it.createdAt }
+            .takeLast(500)
+        val optimistic = optimisticByLocalId.entries.map { (localId, msg) ->
+            val ch = optimisticChannelByLocalId[localId]
+                ?: optimisticChannelByLocalId[msg.canonicalKey]
+                ?: RircNostrDefaults.DEFAULT_CHANNEL
+            msg.toPersisted(localId = localId, channel = ch)
+        }.takeLast(200)
+        val dms = dmRowsByPeer.mapValues { (_, rows) ->
+            rows.sortedBy { it.createdAtEpochSec }.takeLast(300).map { it.toPersisted() }
+        }
+        val status = statusRows.sortedBy { it.createdAtEpochSec }.takeLast(100).map { it.toPersisted() }
+        val names = displayNameByPubKey.entries
+            .filterNot { RircAuthStore.isPlaceholderDisplayName(it.value) }
+            .associate { it.key to it.value }
+        val users = _users.value
+            .filterNot { it.pubKey.isBlank() }
+            .map { user ->
+                val cleanNick = if (RircAuthStore.isPlaceholderDisplayName(user.nick)) {
+                    names[user.pubKey.lowercase()] ?: user.nick
+                } else {
+                    user.nick
+                }
+                user.copy(nick = cleanNick).toPersisted()
+            }
+            .take(500)
+        return PersistedChatSnapshot(
+            version = 1,
+            events = events,
+            optimisticMessages = optimistic,
+            directMessages = dms,
+            statusRows = status,
+            users = users,
+            displayNames = names,
+            metadataCreatedAt = metadataCreatedAtByPubKey.toMap(),
+            reactions = reactionCounts.mapValues { (_, counts) -> counts.toMap() },
+            deletedIds = deletedIds.toList().takeLast(1000),
+            hiddenIds = hiddenByMe.toList().takeLast(1000),
+            blockedPubkeys = blockedPubkeys.toList().take(1000),
+        )
+    }
+
+    private suspend fun restoreLocalStateForUid(uid: String) {
+        val store = localStore ?: return
+        val snapshot = withContext(ioDispatcher) { store.load(uid) } ?: return
+        mutex.withLock {
+            if (_activeUid.value != uid) return@withLock
+            snapshot.displayNames.forEach { (pk, nick) ->
+                val cleanPk = pk.trim().lowercase()
+                val cleanNick = nick.trim()
+                if (cleanPk.isNotBlank() && !RircAuthStore.isPlaceholderDisplayName(cleanNick)) {
+                    displayNameByPubKey[cleanPk] = cleanNick
+                }
+            }
+            snapshot.metadataCreatedAt.forEach { (pk, ts) ->
+                val cleanPk = pk.trim().lowercase()
+                if (cleanPk.isNotBlank()) metadataCreatedAtByPubKey[cleanPk] = ts
+            }
+            val pk = ownPubKey?.trim()?.lowercase()
+            val nick = ownNick?.trim()
+            if (!pk.isNullOrBlank() && !nick.isNullOrBlank() && !RircAuthStore.isPlaceholderDisplayName(nick)) {
+                displayNameByPubKey[pk] = nick
+            }
+            deletedIds.addAll(snapshot.deletedIds)
+            hiddenByMe.addAll(snapshot.hiddenIds)
+            blockedPubkeys.addAll(snapshot.blockedPubkeys)
+            reactionCounts.clear()
+            snapshot.reactions.forEach { (eventId, counts) ->
+                reactionCounts[eventId] = counts.toMutableMap()
+            }
+            snapshot.events.sortedBy { it.createdAt }.forEach { ev ->
+                if (!deletedIds.contains(ev.id)) {
+                    messagesById[ev.id] = ev
+                    seenEventIds.add(ev.id)
+                    val evPk = ev.pubkey.lowercase()
+                    lastSeenByPubKey[evPk] = maxOf(lastSeenByPubKey[evPk] ?: 0L, ev.createdAt)
+                }
+            }
+            snapshot.optimisticMessages.forEach { persisted ->
+                val msg = persisted.toDomain()
+                if (msg.eventId == null || !messagesById.containsKey(msg.eventId)) {
+                    optimisticByLocalId[persisted.localId] = msg
+                    optimisticChannelByLocalId[persisted.localId] = persisted.channel.lowercase()
+                }
+            }
+            dmRowsByPeer.clear()
+            snapshot.directMessages.forEach { (roomKey, rows) ->
+                dmRowsByPeer[roomKey] = rows.map { it.toDomain() }.sortedBy { it.createdAtEpochSec }.toMutableList()
+            }
+            if (snapshot.statusRows.isNotEmpty()) {
+                statusRows.clear()
+                statusRows.addAll(snapshot.statusRows.map { it.toDomain() }.sortedBy { it.createdAtEpochSec })
+            }
+            val restoredUsers = snapshot.users.map { persisted ->
+                val u = persisted.toDomain()
+                val resolvedNick = displayNameByPubKey[u.pubKey.lowercase()] ?: u.nick
+                val seen = maxOf(u.lastSeenEpochSec, lastSeenByPubKey[u.pubKey.lowercase()] ?: 0L)
+                lastSeenByPubKey[u.pubKey.lowercase()] = seen
+                u.copy(nick = resolvedNick, lastSeenEpochSec = seen)
+            }
+            _users.value = restoredUsers
+                .distinctBy { it.pubKey.lowercase() }
+                .sortedBy { it.nick.lowercase() }
+            publishMessagesLocked()
         }
     }
 
     suspend fun clearLocalStateForUid(uid: String?) {
+        persistJob?.cancel()
+        persistJob = null
         mutex.withLock {
             messagesById.clear()
             optimisticByLocalId.clear()
             optimisticChannelByLocalId.clear()
+            acceptedPublishIds.clear()
             deletedIds.clear()
             tombstonesByTargetId.clear()
             hiddenByMe.clear()
@@ -250,6 +459,10 @@ class ChatRepository(
             seenEventIds.clear()
             requestedMetadataPubkeys.clear()
             recentAuthorEvents.clear()
+            displayNameByPubKey.clear()
+            metadataCreatedAtByPubKey.clear()
+            lastSeenByPubKey.clear()
+            metadataRequestedPubKeys.clear()
             statusRows.clear()
             channelRowsByChannel.clear()
             dmRowsByPeer.clear()
@@ -296,11 +509,14 @@ class ChatRepository(
             kind = kind,
             isMine = true,
             replyTo = replyTo,
+            senderPubKey = ownPubKey,
+            deliveryStatus = MessageDeliveryStatus.PENDING,
         )
         mutex.withLock {
             optimisticByLocalId[localId] = msg
             optimisticChannelByLocalId[localId] = channel.lowercase()
             publishMessagesLocked()
+            schedulePersistLocked()
         }
         return msg
     }
@@ -312,30 +528,86 @@ class ChatRepository(
             // Jika event asli sudah datang dari relay, optimistic di-drop (dedupe by event.id).
             if (messagesById.containsKey(acceptedEventId)) {
                 publishMessagesLocked()
+                schedulePersistLocked()
                 return
             }
             // Simpan dengan key eventId agar bisa direkonsiliasi saat echo EVENT tiba.
             optimisticByLocalId[acceptedEventId] = optimistic.copy(
                 canonicalKey = acceptedEventId,
                 eventId = acceptedEventId,
+                deliveryStatus = if (acceptedPublishIds.contains(acceptedEventId)) MessageDeliveryStatus.SENT else optimistic.deliveryStatus ?: MessageDeliveryStatus.PENDING,
             )
             if (ch != null) optimisticChannelByLocalId[acceptedEventId] = ch
             publishMessagesLocked()
+            schedulePersistLocked()
         }
     }
 
     suspend fun markOptimisticFailed(localId: String) {
         mutex.withLock {
-            // Tetap tampilkan pesan lokal di room; status gagal dicatat oleh layer atas.
-            if (!optimisticByLocalId.containsKey(localId)) return
+            val existing = optimisticByLocalId[localId] ?: return
+            optimisticByLocalId[localId] = existing.copy(deliveryStatus = MessageDeliveryStatus.FAILED)
             publishMessagesLocked()
+            schedulePersistLocked()
         }
     }
 
     suspend fun hideMessageForMe(eventId: String) {
         mutex.withLock {
             hiddenByMe.add(eventId)
+            val removedLocal = optimisticByLocalId.remove(eventId)
+            if (removedLocal != null) {
+                optimisticChannelByLocalId.remove(eventId)
+                optimisticChannelByLocalId.remove(removedLocal.canonicalKey)
+            }
             publishMessagesLocked()
+            schedulePersistLocked()
+        }
+    }
+
+    suspend fun deleteLocalMessage(eventIdOrKey: String) {
+        mutex.withLock {
+            messagesById.remove(eventIdOrKey)
+            deletedIds.add(eventIdOrKey)
+            val toRemove = optimisticByLocalId.entries
+                .filter { it.key == eventIdOrKey || it.value.canonicalKey == eventIdOrKey || it.value.eventId == eventIdOrKey }
+                .map { it.key }
+            toRemove.forEach { key ->
+                optimisticByLocalId.remove(key)
+                optimisticChannelByLocalId.remove(key)
+            }
+            publishMessagesLocked()
+            schedulePersistLocked()
+        }
+    }
+
+    suspend fun addLocalReaction(targetEventId: String, emoji: String) {
+        val clean = emoji.trim().ifBlank { return }
+        mutex.withLock {
+            val perEvent = reactionCounts.getOrPut(targetEventId) { mutableMapOf() }
+            perEvent[clean] = (perEvent[clean] ?: 0) + 1
+            publishMessagesLocked()
+            schedulePersistLocked()
+        }
+    }
+
+    suspend fun clearRoomHistory(roomId: String) {
+        mutex.withLock {
+            when {
+                roomId == "status" -> statusRows.clear()
+                roomId.startsWith("channel:") -> {
+                    val ch = roomId.removePrefix("channel:").lowercase()
+                    channelRowsByChannel.remove(ch)
+                    // Sembunyikan event channel yang sudah ada agar tidak muncul lagi setelah rebuild.
+                    val toHide = messagesById.values.filter { ev ->
+                        ev.tags.any { it.size >= 2 && it[0] == NostrTags.TOPIC && it[1].equals(ch, ignoreCase = true) }
+                    }.map { it.id }
+                    hiddenByMe.addAll(toHide)
+                }
+                roomId.startsWith("dm:") -> dmRowsByPeer.remove(roomId)
+            }
+            publishMessagesLocked()
+            schedulePersistLocked()
         }
     }
 
@@ -349,19 +621,42 @@ class ChatRepository(
                 val isSpam = RircSpamFilter.looksLikeSpamContent(content)
                 if (isSpam) hiddenByMe.add(eventId)
             }
-            // Hapus juga jejak optimistic lokal yang tampak sebagai spam (tanpa field channel).
+            // Hapus juga jejak optimistic lokal yang tampak sebagai spam.
             val toDrop = optimisticByLocalId.filterValues { RircSpamFilter.looksLikeSpamContent(it.content) }.keys
-            toDrop.forEach { optimisticByLocalId.remove(it) }
+            toDrop.forEach {
+                optimisticByLocalId.remove(it)
+                optimisticChannelByLocalId.remove(it)
+            }
             publishMessagesLocked()
+            schedulePersistLocked()
         }
     }
 
     suspend fun blockUser(pubkey: String) {
         mutex.withLock {
             blockedPubkeys.add(pubkey)
+            val updated = _users.value.map {
+                if (it.pubKey.equals(pubkey, ignoreCase = true)) it.copy(isBlockedByMe = true) else it
+            }
+            _users.value = updated
             publishMessagesLocked()
+            schedulePersistLocked()
         }
     }
+
+    suspend fun unblockUser(pubkey: String) {
+        mutex.withLock {
+            blockedPubkeys.remove(pubkey)
+            val updated = _users.value.map {
+                if (it.pubKey.equals(pubkey, ignoreCase = true)) it.copy(isBlockedByMe = false) else it
+            }
+            _users.value = updated
+            publishMessagesLocked()
+            schedulePersistLocked()
+        }
+    }
+
+    fun blockedPubkeysSnapshot(): Set<String> = blockedPubkeys.toSet()
 
     suspend fun publish(event: NostrEvent) {
         relayClient.publish(event)
@@ -390,14 +685,35 @@ class ChatRepository(
     }
 
     private suspend fun onOk(ok: RelayMessage.Ok) {
-        if (!ok.accepted) {
-            // Jika event optimistic ditandai dengan id yang sama, hapus dari pending.
-            mutex.withLock {
-                val key = optimisticByLocalId.keys.firstOrNull { it == ok.eventId || optimisticByLocalId[it]?.eventId == ok.eventId }
-                if (key != null) {
-                    optimisticByLocalId.remove(key)
-                    publishMessagesLocked()
+        mutex.withLock {
+            if (ok.accepted) {
+                acceptedPublishIds.add(ok.eventId)
+                while (acceptedPublishIds.size > 5000) {
+                    val first = acceptedPublishIds.firstOrNull() ?: break
+                    acceptedPublishIds.remove(first)
                 }
+                val optKey = optimisticByLocalId.keys.firstOrNull { it == ok.eventId || optimisticByLocalId[it]?.eventId == ok.eventId }
+                if (optKey != null) {
+                    val existing = optimisticByLocalId[optKey]
+                    if (existing != null) {
+                        optimisticByLocalId[optKey] = existing.copy(deliveryStatus = MessageDeliveryStatus.SENT)
+                    }
+                    publishMessagesLocked()
+                    schedulePersistLocked()
+                }
+                // Optimistic tetap ditampilkan sampai event echo/rekonsiliasi datang.
+                return@withLock
+            }
+
+            // Jangan hapus optimistic hanya karena satu relay menolak; publish dikirim ke banyak relay.
+            // Jika sudah diterima relay lain, abaikan penolakan ini.
+            if (acceptedPublishIds.contains(ok.eventId)) return@withLock
+
+            // Jika belum ada penerimaan sama sekali, tetap biarkan pesan tampil (jangan "hilang sendiri").
+            // Reconcile akan terjadi saat echo event masuk; kalau semua relay menolak, pesan tetap ada sebagai lokal.
+            val key = optimisticByLocalId.keys.firstOrNull { it == ok.eventId || optimisticByLocalId[it]?.eventId == ok.eventId }
+            if (key != null) {
+                publishMessagesLocked()
             }
         }
     }
@@ -427,11 +743,44 @@ class ChatRepository(
 
             when (event.kind) {
                 NostrKinds.TEXT_NOTE -> handleTextNoteLocked(event)
+                NostrKinds.DM_ENCRYPTED -> handleDirectMessageLocked(event)
                 NostrKinds.DELETE -> handleDeleteLocked(event)
                 NostrKinds.REACTION -> handleReactionLocked(event)
                 NostrKinds.METADATA -> handleMetadataLocked(event)
                 else -> Unit
             }
+        }
+    }
+
+    private fun handleDirectMessageLocked(event: NostrEvent) {
+        val myPub = _activeUid.value?.lowercase().orEmpty()
+        val peer = if (event.pubkey.equals(myPub, ignoreCase = true)) {
+            event.tags.firstOrNull { it.size >= 2 && it[0] == NostrTags.PUBKEY }?.get(1)?.lowercase()
+        } else {
+            event.pubkey.lowercase()
+        } ?: return
+        val content = runCatching { dmDecryptor?.invoke(event) }.getOrNull() ?: return
+        val isMine = event.pubkey.equals(myPub, ignoreCase = true)
+        val label = displayNameFor(peer)
+        val key = com.sixcy.randooomirc.ui.model.RircTabKey.DirectMessage.fromPubKey(peer, label).id
+        val nick = if (isMine) displayNameFor(myPub) else displayNameFor(event.pubkey)
+        val isAction = content.startsWith("/me ")
+        val row = com.sixcy.randooomirc.ui.model.RircChatRow.Message(
+            canonicalKey = event.id,
+            eventId = event.id,
+            createdAtEpochSec = event.createdAt,
+            timeLabel = formatTime(event.createdAt),
+            senderNick = nick,
+            content = if (isAction) content.removePrefix("/me ").trim() else content,
+            isMine = isMine,
+            isAction = isAction,
+            replyTo = null,
+            senderPubKey = event.pubkey,
+        )
+        val list = dmRowsByPeer.getOrPut(key) { mutableListOf() }
+        if (list.none { it.canonicalKey == row.canonicalKey }) {
+            list.add(row)
+            publishConversationRowsLocked()
         }
     }
 
@@ -460,11 +809,17 @@ class ChatRepository(
 
         maybeRequestMetadataLocked(event.pubkey)
         messagesById[event.id] = event
-        if (_users.value.none { it.pubKey == event.pubkey }) {
-            val nick = displayNameFor(event.pubkey)
-            _users.value = (_users.value + ChatUser(pubKey = event.pubkey, nick = nick, role = UserRole.REGULAR))
-                .sortedBy { it.nick.lowercase() }
-        }
+        val seenAt = maxOf(event.createdAt, System.currentTimeMillis() / 1000)
+        val pkLower = event.pubkey.lowercase()
+        lastSeenByPubKey[pkLower] = maxOf(lastSeenByPubKey[pkLower] ?: 0L, seenAt)
+        val existing = _users.value.firstOrNull { it.pubKey.equals(event.pubkey, ignoreCase = true) }
+        val nick = displayNameFor(event.pubkey)
+        val updatedUser = (existing ?: ChatUser(pubKey = event.pubkey, nick = nick, role = UserRole.REGULAR)).copy(
+            nick = nick,
+            lastSeenEpochSec = lastSeenByPubKey[pkLower] ?: seenAt,
+        )
+        _users.value = (_users.value.filterNot { it.pubKey.equals(event.pubkey, ignoreCase = true) } + updatedUser)
+            .sortedBy { it.nick.lowercase() }
         // Rekonsiliasi optimistic: hapus local placeholder saat echo/event asli tiba.
         val optimisticMatch = optimisticByLocalId.entries.firstOrNull { (key, msg) ->
             msg.isMine && (key == event.id || msg.eventId == event.id || (msg.eventId == null && msg.content == event.content))
@@ -475,6 +830,7 @@ class ChatRepository(
             optimisticChannelByLocalId.remove(optimisticMatch.value.canonicalKey)
         }
         publishMessagesLocked()
+        schedulePersistLocked()
     }
 
     private fun handleDeleteLocked(event: NostrEvent) {
@@ -503,6 +859,7 @@ class ChatRepository(
             }
         }
         publishMessagesLocked()
+        schedulePersistLocked()
     }
 
     private fun pruneTombstonesLocked(nowSec: Long = System.currentTimeMillis() / 1000) {
@@ -534,31 +891,53 @@ class ChatRepository(
         val emoji = event.content.ifBlank { "+" }
         val perEvent = reactionCounts.getOrPut(targetEventId) { mutableMapOf() }
         perEvent[emoji] = (perEvent[emoji] ?: 0) + 1
-        // Reaksi tidak menambah baris chat; UI bisa baca state terpisah nanti.
+        publishMessagesLocked()
+        schedulePersistLocked()
     }
 
     private fun maybeRequestMetadataLocked(pubkeyHex: String) {
         val key = pubkeyHex.lowercase()
-        if (displayNameByPubKey.containsKey(key)) return
+        if (isOwnPubKey(key) && !ownNick.isNullOrBlank()) return
+        val known = displayNameByPubKey[key]
+        if (known != null && !RircAuthStore.isPlaceholderDisplayName(known)) return
         if (!metadataRequestedPubKeys.add(key)) return
         if (metadataRequestedPubKeys.size > 500) {
             val first = metadataRequestedPubKeys.firstOrNull()
             if (first != null) metadataRequestedPubKeys.remove(first)
         }
         scope.launch {
-            runCatching { requestProfileMetadata(key) }
+            runCatching { requestProfileMetadata(key, sinceEpochSec = null) }
         }
     }
 
     private fun handleMetadataLocked(event: NostrEvent) {
-        // Metadata profil untuk /whois; simpan minimal sebagai user.
-        val nick = parseNickFromMetadata(event.content) ?: "Pengguna-${event.pubkey.takeLast(4)}"
-        displayNameByPubKey[event.pubkey.lowercase()] = nick
-        val existing = _users.value.filterNot { it.pubKey.equals(event.pubkey, ignoreCase = true) }
-        _users.value = (existing + ChatUser(pubKey = event.pubkey.lowercase(), nick = nick, role = UserRole.REGULAR))
+        val pkLower = event.pubkey.lowercase()
+        val prevCreatedAt = metadataCreatedAtByPubKey[pkLower] ?: Long.MIN_VALUE
+        if (event.createdAt < prevCreatedAt) return
+        metadataCreatedAtByPubKey[pkLower] = event.createdAt
+
+        val parsed = parseProfileMetadata(event.content)
+        val parsedNick = parsed.nick?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }
+        if (parsedNick != null) {
+            displayNameByPubKey[pkLower] = parsedNick
+        }
+        val effectiveNick = parsedNick
+            ?: displayNameByPubKey[pkLower]?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }
+            ?: displayNameFor(event.pubkey)
+        val seenAt = maxOf(event.createdAt, System.currentTimeMillis() / 1000)
+        lastSeenByPubKey[pkLower] = maxOf(lastSeenByPubKey[pkLower] ?: 0L, seenAt)
+        val existingUser = _users.value.firstOrNull { it.pubKey.equals(event.pubkey, ignoreCase = true) }
+        val updated = (existingUser ?: ChatUser(pubKey = event.pubkey, nick = effectiveNick, role = UserRole.REGULAR)).copy(
+            nick = effectiveNick,
+            location = parsed.location?.takeIf { it.isNotBlank() } ?: existingUser?.location.orEmpty(),
+            avatarPath = existingUser?.avatarPath ?: parsed.avatarUrl,
+            lastSeenEpochSec = lastSeenByPubKey[pkLower] ?: seenAt,
+        )
+        _users.value = (_users.value.filterNot { it.pubKey.equals(event.pubkey, ignoreCase = true) } + updated)
             .sortedBy { it.nick.lowercase() }
         // Refresh row agar nama tampil tanpa menunggu event chat baru.
         publishMessagesLocked()
+        schedulePersistLocked()
     }
 
     private fun publishMessagesLocked() {
@@ -619,6 +998,7 @@ class ChatRepository(
     private fun NostrEvent.toChatMessage(): ChatMessage {
         val reply = extractReplyPreview(this)
         val isAction = content.startsWith("/me ")
+        val isMineEvent = isOwnPubKey(pubkey)
         return ChatMessage(
             canonicalKey = id, // dedupe key = event id
             eventId = id,
@@ -627,14 +1007,18 @@ class ChatRepository(
             senderNick = displayNameFor(pubkey),
             content = if (isAction) content.removePrefix("/me ").trim() else content,
             kind = if (isAction) ChatMessageKind.ACTION else ChatMessageKind.MESSAGE,
-            isMine = false,
+            isMine = isMineEvent,
             replyTo = reply,
+            senderPubKey = pubkey,
+            deliveryStatus = if (isMineEvent) MessageDeliveryStatus.SENT else null,
+            reactions = reactionCounts[id]?.toMap().orEmpty(),
         )
     }
 
     private fun NostrEvent.toChatRow(): com.sixcy.randooomirc.ui.model.RircChatRow {
         val reply = extractReplyPreview(this)
         val isAction = content.startsWith("/me ")
+        val isMineEvent = isOwnPubKey(pubkey)
         return com.sixcy.randooomirc.ui.model.RircChatRow.Message(
             canonicalKey = id,
             eventId = id,
@@ -642,9 +1026,12 @@ class ChatRepository(
             timeLabel = formatTime(createdAt),
             senderNick = displayNameFor(pubkey),
             content = if (isAction) content.removePrefix("/me ").trim() else content,
-            isMine = false,
+            isMine = isMineEvent,
             isAction = isAction,
             replyTo = reply,
+            senderPubKey = pubkey,
+            deliveryStatus = if (isMineEvent) MessageDeliveryStatus.SENT else null,
+            reactions = reactionCounts[id]?.toMap().orEmpty(),
         )
     }
 
@@ -666,6 +1053,9 @@ class ChatRepository(
                 isMine = isMine,
                 isAction = kind == ChatMessageKind.ACTION,
                 replyTo = replyTo,
+                senderPubKey = senderPubKey,
+                deliveryStatus = deliveryStatus,
+                reactions = if (eventId != null) reactionCounts[eventId]?.toMap().orEmpty() else reactions,
             )
         }
     }
@@ -680,32 +1070,112 @@ class ChatRepository(
         return ReplyPreview(
             authorNick = displayNameFor(original.pubkey),
             message = original.content.take(80),
+            targetEventId = targetId,
+            targetPubKey = original.pubkey,
+        )
+    }
+
+    private fun parseProfileMetadata(content: String): ParsedProfileMetadata {
+        val obj = runCatching { metadataJson.parseToJsonElement(content) as? JsonObject }.getOrNull()
+            ?: return ParsedProfileMetadata(nick = parseNickFromMetadata(content))
+        val displayName = obj["display_name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val displayNameCamel = obj["displayName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val username = obj["username"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val nip05Local = obj["nip05"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.substringBefore('@')
+            ?.takeIf { it.isNotBlank() && it != "_" }
+        val nick = displayName ?: displayNameCamel ?: name ?: username ?: nip05Local
+        val about = obj["about"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val picture = obj["picture"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        return ParsedProfileMetadata(
+            nick = nick,
+            location = about,
+            avatarUrl = picture,
         )
     }
 
     private fun parseNickFromMetadata(content: String): String? {
-        // Minimal parse tanpa dependency JSON tambahan di sini; metadata lengkap bisa diproses layer lain.
+        val displayRegex = """"display_?[Nn]ame"\s*:\s*"([^"]+)"""".toRegex()
+        displayRegex.find(content)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
         val nameRegex = """"name"\s*:\s*"([^"]+)"""".toRegex()
-        return nameRegex.find(content)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        return nameRegex.find(content)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun isOwnPubKey(pubkey: String): Boolean {
+        val mine = ownPubKey?.trim()
+        return !mine.isNullOrBlank() && pubkey.equals(mine, ignoreCase = true)
     }
 
     private fun shortPubkey(pubkey: String): String {
-        if (pubkey.length <= 12) return pubkey
-        return pubkey.take(6) + "..." + pubkey.takeLast(4)
+        val clean = pubkey.trim()
+        if (clean.isBlank()) return "anon"
+        if (clean.length <= 12) return clean
+        return clean.take(6) + "..." + clean.takeLast(4)
+    }
+
+    fun setOwnIdentity(pubkey: String?, nick: String?) {
+        val cleanPk = pubkey?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cleanNick = nick?.trim()?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }
+        ownPubKey = cleanPk
+        ownNick = cleanNick
+        if (cleanPk != null && cleanNick != null) {
+            rememberDisplayName(cleanPk, cleanNick)
+        } else if (mutex.tryLock()) {
+            try {
+                publishMessagesLocked()
+            } finally {
+                mutex.unlock()
+            }
+        } else {
+            scope.launch {
+                mutex.withLock {
+                    publishMessagesLocked()
+                }
+            }
+        }
     }
 
     fun rememberDisplayName(pubkey: String, nick: String) {
+        val cleanPk = pubkey.trim().lowercase()
         val clean = nick.trim()
-        if (pubkey.isBlank() || clean.isBlank()) return
-        displayNameByPubKey[pubkey.lowercase()] = clean
+        if (cleanPk.isBlank() || RircAuthStore.isPlaceholderDisplayName(clean)) return
+        val applyUpdate = {
+            displayNameByPubKey[cleanPk] = clean
+            val existingUsers = _users.value
+            if (existingUsers.any { it.pubKey.equals(cleanPk, ignoreCase = true) }) {
+                _users.value = existingUsers.map { user ->
+                    if (user.pubKey.equals(cleanPk, ignoreCase = true)) user.copy(nick = clean) else user
+                }.sortedBy { it.nick.lowercase() }
+            }
+            publishMessagesLocked()
+            schedulePersistLocked()
+        }
+        if (mutex.tryLock()) {
+            try {
+                applyUpdate()
+            } finally {
+                mutex.unlock()
+            }
+        } else {
+            scope.launch {
+                mutex.withLock { applyUpdate() }
+            }
+        }
     }
 
     private fun displayNameFor(pubkey: String): String {
         val key = pubkey.lowercase()
-        return displayNameByPubKey[key]
-            ?: displayNameByPubKey[pubkey]
-            ?: _users.value.firstOrNull { it.pubKey.equals(pubkey, ignoreCase = true) }?.nick?.takeIf { it.isNotBlank() }
-            ?: "Pengguna-${pubkey.takeLast(4).ifBlank { "anon" }}"
+        displayNameByPubKey[key]?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }?.let { return it }
+        displayNameByPubKey[pubkey]?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }?.let { return it }
+        _users.value.firstOrNull { it.pubKey.equals(pubkey, ignoreCase = true) }
+            ?.nick
+            ?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }
+            ?.let { return it }
+        if (isOwnPubKey(pubkey)) {
+            ownNick?.takeIf { !RircAuthStore.isPlaceholderDisplayName(it) }?.let { return it }
+        }
+        return shortPubkey(pubkey)
     }
 
     private fun formatTime(epochSec: Long): String {

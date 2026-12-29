@@ -68,10 +68,17 @@ fun RircUpdateGateScreen(
             RircUpdateChecker.markChecked(context)
             updateInfo = info
             checking = false
-            if (!info.hasUpdate) {
-                onUpToDate()
-            } else {
-                statusText = "Versi baru tersedia."
+            when {
+                info.hasUpdate -> {
+                    statusText = "Versi baru tersedia."
+                }
+                info.checkError != null -> {
+                    error = info.checkError
+                    statusText = "Pemeriksaan pembaruan gagal."
+                }
+                else -> {
+                    onUpToDate()
+                }
             }
         }
     }
@@ -185,8 +192,12 @@ fun RircUpdateGateScreen(
                     Spacer(Modifier.height(8.dp))
                     val err2 = error; if (err2 != null) Text(err2, color = RircRed, textAlign = TextAlign.Center, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = { runCheck() }, colors = ButtonDefaults.buttonColors(containerColor = RircRed, contentColor = RircWhite)) {
+                    Button(onClick = { runCheck() }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = RircRed, contentColor = RircWhite)) {
                         Text("Coba Lagi", fontFamily = FontFamily.Monospace)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onUpToDate, modifier = Modifier.fillMaxWidth()) {
+                        Text("Lanjutkan Sementara", color = RircWhite, fontFamily = FontFamily.Monospace)
                     }
                 }
             }

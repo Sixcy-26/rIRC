@@ -66,6 +66,7 @@ class OkHttpNostrRelayClient(
     private val sockets = ConcurrentHashMap<String, WebSocket>()
     private val relayJobs = ConcurrentHashMap<String, Job>()
     private val activeSubscriptions = ConcurrentHashMap<String, List<NostrFilter>>()
+    private val pendingPublishes = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val manuallyClosed = AtomicBoolean(false)
     private val subscriptionLock = Mutex()
     private val reconnectRequested = AtomicBoolean(false)
@@ -110,7 +111,12 @@ class OkHttpNostrRelayClient(
             activeSubscriptions[subscriptionId] = normalized
         }
         val payload = buildReqMessage(subscriptionId, normalized)
-        sockets.values.forEach { ws -> ws.send(payload) }
+        var sent = false
+        sockets.values.forEach { ws ->
+            val ok = runCatching { ws.send(payload) }.getOrDefault(false)
+            if (ok) sent = true
+        }
+        if (!sent) requestReconnect()
     }
 
     override suspend fun closeSubscription(subscriptionId: String) {
@@ -129,7 +135,17 @@ class OkHttpNostrRelayClient(
             add("EVENT")
             add(json.encodeToJsonElement(NostrEvent.serializer(), event))
         }.toString()
-        sockets.values.forEach { ws -> ws.send(payload) }
+        var sent = false
+        sockets.values.forEach { ws ->
+            val ok = runCatching { ws.send(payload) }.getOrDefault(false)
+            if (ok) sent = true
+        }
+        if (!sent) {
+            // Antrikan agar tidak hilang saat relay belum siap; kirim ulang saat socket terbuka.
+            pendingPublishes.add(payload)
+            while (pendingPublishes.size > 200) pendingPublishes.removeAt(0)
+            requestReconnect()
+        }
     }
 
     fun close() {
@@ -162,7 +178,7 @@ class OkHttpNostrRelayClient(
     }
 
     private suspend fun waitForBackoffOrReconnect(backoffMs: Long): Boolean {
-        val step = 250L
+        val step = 100L
         var elapsed = 0L
         while (elapsed < backoffMs && !manuallyClosed.get()) {
             // Cek sinyal non-blocking dengan polling ringan (hindari storm; loop relay tetap single-flight).
@@ -186,7 +202,10 @@ class OkHttpNostrRelayClient(
                 updateState(relayUrl, RelayConnectionState.CONNECTED)
                 setLastError(relayUrl, "")
                 openResult.value = true
-                scope.launch { resendSubscriptions(webSocket, relayUrl, myGeneration) }
+                scope.launch {
+                    resendSubscriptions(webSocket, relayUrl, myGeneration)
+                    flushPendingPublishes(webSocket, relayUrl, myGeneration)
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -231,11 +250,11 @@ class OkHttpNostrRelayClient(
 
         // Tunggu sampai open/fail awal, lalu tunggu sampai closed/failure.
         while (openResult.value == null && !closeSignal.value && !manuallyClosed.get() && myGeneration == generation.get()) {
-            delay(100)
+            delay(50)
         }
         val opened = openResult.value == true
         while (!closeSignal.value && !manuallyClosed.get() && myGeneration == generation.get()) {
-            delay(250)
+            delay(100)
         }
         if (isCurrentSocket(relayUrl, ws)) {
             runCatching { ws.cancel() }
@@ -253,7 +272,17 @@ class OkHttpNostrRelayClient(
         snapshot.forEach { (subId, filters) ->
             if (manuallyClosed.get() || myGeneration != generation.get() || !isCurrentSocket(relayUrl, webSocket)) return
             val normalized = filters.map { normalizeFilter(it, refreshSince = true) }
-            webSocket.send(buildReqMessage(subId, normalized))
+            runCatching { webSocket.send(buildReqMessage(subId, normalized)) }
+        }
+    }
+
+    private fun flushPendingPublishes(webSocket: WebSocket, relayUrl: String, myGeneration: Long) {
+        if (pendingPublishes.isEmpty()) return
+        val copy = pendingPublishes.toList()
+        for (msg in copy) {
+            if (manuallyClosed.get() || myGeneration != generation.get() || !isCurrentSocket(relayUrl, webSocket)) return
+            val ok = runCatching { webSocket.send(msg) }.getOrDefault(false)
+            if (ok) pendingPublishes.remove(msg)
         }
     }
 
@@ -342,19 +371,22 @@ class OkHttpNostrRelayClient(
     }
 
     private fun computeBackoffMs(attempt: Int): Long {
-        val base = 1_000L
-        val max = 30_000L
-        val exp = min(attempt, 6)
-        val raw = min(max, base * (1L shl exp))
-        val jitter = random.nextLong(0L, 500L)
+        // Backoff cepat agar reconnect tidak terasa "delay", tapi tetap dibatasi.
+        val base = 500L
+        val max = 10_000L
+        val exp = min(attempt.coerceAtLeast(1), 5)
+        val raw = min(max, base * (1L shl (exp - 1)))
+        val jitter = random.nextLong(0L, 250L)
         return raw + jitter
     }
 
     companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .pingInterval(30, TimeUnit.SECONDS)
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stream
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 }

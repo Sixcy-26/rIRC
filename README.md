@@ -1,9 +1,9 @@
-# rIRC - Randooom IRC
+﻿# rIRC - Randooom IRC
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-0B1F3A?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Jetpack%20Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-132E54?logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
 [![minSdk](https://img.shields.io/badge/minSdk-24-D62828)](./app/build.gradle.kts)
-[![Version](https://img.shields.io/badge/version-1.0.1-B91C1C)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.4-B91C1C)](./CHANGELOG.md)
 [![Distribusi](https://img.shields.io/badge/Distribusi-GitHub%20Releases-B91C1C?logo=github&logoColor=white)](https://github.com/Sixcy-26/rIRC/releases)
 
 > Obrolan gaya IRC yang terasa akrab, tampil modern, dan dibuat mandiri untuk Android.
@@ -18,25 +18,26 @@
 +------------------------------------------------------------------+
 ```
 
-**rIRC** (`com.sixcy.randooomirc`) adalah aplikasi obrolan Android mandiri yang terpisah dari Randooom 2.0. Fokusnya: bahasa Indonesia yang mudah dipahami, room yang rapi, dan kontrol data lokal yang jelas.
+**rIRC** (`com.sixcy.randooomirc`) adalah aplikasi obrolan Android mandiri (terpisah dari Randooom 2.0) berbasis Nostr. Fokusnya: bahasa Indonesia yang mudah dipahami, room yang rapi, dan kontrol data lokal yang jelas.
 
 ## Kenapa rIRC?
 
 - **Mirip IRC, tapi lebih ramah:** Status, Kanal, dan DM dengan perintah sederhana.
 - **Tampilan tegas:** palet navy-putih-merah, gaya monospace, tanpa warna dinamis.
-- **Data lokal lebih jelas:** avatar/media/cadangan disimpan per akun (UID) di perangkat.
+- **Data lokal lebih jelas:** avatar/media/cadangan/riwayat disimpan per akun (UID) di perangkat.
 - **Distribusi mandiri:** rilis lewat GitHub Releases (bukan rilis resmi Google Play Store atau App Store).
 
 ## Fitur Utama
 
 ### 1) Ruang obrolan terisolasi
 - **Status**: info/status aplikasi (bukan feed chat publik).
-- **Kanal**: ruang publik seperti `#indonesia`, `#bantuan`, atau kanal baru lewat `/createchannel`.
+- **Kanal**: ruang publik seperti `#indonesia`, `#bantuan`, atau kanal baru lewat `/createchannel` / `/join`.
 - **DM**: pesan pribadi lewat `/msg`.
 - Identitas room DM diprioritaskan stabil:
   - `dm:pk:<64-char hex>` (prioritas, saat identitas publik tersedia)
   - `dm:nick:<normalized>` (fallback)
 - Setiap room punya riwayat, draft, dan unread sendiri (tidak tercampur).
+- Tab channel/DM non-default bisa ditutup; ada rekomendasi room populer saat join.
 
 ### 2) Perintah & profil
 Perintah yang tersedia:
@@ -49,118 +50,101 @@ Perintah yang tersedia:
 - `/profile` - buka/edit profil kamu.
 - `/setting` - buka pengaturan.
 
-Profil mendukung nama/avatar lokal. Avatar diproses lokal (crop 1:1 / resize) dan disimpan per akun.
+Profil mendukung nama/avatar lokal. Avatar diproses lokal (crop 1:1 / resize) dan disimpan per akun. Daftar user/profil menampilkan avatar (Coil) atau inisial berwarna.
 
-### 3) Media lokal & alias server
-- Foto chat diproses lokal (downsampling) lalu disimpan sebagai referensi lokal `rirc://media/<scope>/<mediaId>`.
-- Viewer media mendukung zoom/pan (`1x`-`4x`).
+### 3) Chat modern ala IRC
+- **Emote bergerak** (emoji Unicode + emotikon IRC klasik) dengan mode jumbo untuk pesan emote-only.
+- **Picker emote cepat** dan autocomplete `/command` serta mention `@nick` dari user aktif room.
+- **Aksi pesan (long-press)**: balas (reply, NIP-10), reaksi cepat (NIP-25 kind 7), salin teks, sembunyikan untuk saya, hapus pesan sendiri (NIP-09 kind 5), dan coba kirim lagi.
+- **Status kirim pesan**: pending / terkirim (relay OK) / gagal.
+- **Warna nick otomatis** berbasis hash agar percakapan ramai mudah diikuti.
+- Indikator online/offline (heuristik aktivitas terlihat).
+
+### 4) DM, relay, dan media
+- **DM terenkripsi via relay (NIP-04, kind 4)** saat pubkey peer diketahui (subscribe + decrypt lokal), dengan fallback lokal bila pubkey belum diketahui.
+- **Pengaturan relay manual** di Settings: tambah/hapus/reset/tes koneksi relay Nostr (disimpan lokal).
+- **Upload gambar nyata** (Blossom, auth Nostr kind 24242; fallback nostr.build) lalu kirim URL https agar bisa tampil di perangkat user lain; preview lokal tetap dipakai.
+- Media lokal juga didukung (`rirc://media/...`) dengan viewer zoom/pan.
 - Server obrolan ditampilkan dengan alias ramah seperti `rirc://srv/<alias>` di UI.
-- Alamat koneksi nyata (`wss://...`) dipakai di lapisan koneksi internal, tetapi tidak dipaparkan mentah di UI/Diagnostik.
 
-### 4) Notifikasi & getar beritme CUY
+### 5) Notifikasi & koneksi
 - Notifikasi chat masuk memakai channel Android terpisah:
   - `rirc_chat_msg` (pesan masuk)
   - `rirc_cuy_alert` (alert CUY)
 - Pola getar CUY: `[0, 120, 90, 120, 180, 260, 110, 140]` ms.
 - Ada supresi saat room aktif sedang dibuka.
-- Preferensi notifikasi/getar/ritme disimpan per-UID dan bisa di-reset saat ganti akun.
+- Preferensi notifikasi/getar/ritme disimpan per-UID.
+- **Layanan foreground** menjaga koneksi tetap aktif saat aplikasi keluar (mode "Selalu Online").
+- Koneksi relay dituning agar lebih cepat (timeout/backoff/polling) dan ada antrian publish yang di-flush saat socket terbuka.
 
-### 5) Pembaruan aplikasi (GitHub Releases)
+### 6) Pengaturan, privasi, dan penyimpanan lokal
+- Pengaturan tampilan: ukuran font monospace dan toggle animasi emote.
+- Kelola daftar pengguna diblokir (unblock) dari Settings.
+- Ekspor riwayat room aktif ke TXT/JSON (`exports/`) dan bersihkan riwayat per room.
+- Penyimpanan lokal per akun (`RircLocalChatStore` + `RircAuthStore`): riwayat channel/DM/status, tab terbuka/aktif, draft, profil, mapping nick->pubkey, reaksi, status kirim, reply ref, daftar hapus/sembunyikan/blokir, preferensi UI/notifikasi/relay.
+- State disimpan otomatis saat `onStop()` (`flushPersistence`).
+
+### 7) Pembaruan aplikasi (GitHub Releases)
 - Saat aplikasi dibuka, rIRC mengecek rilis terbaru dari GitHub Releases.
 - Jika ada versi baru, pengguna akan melihat layar pembaruan (wajib sebelum lanjut).
 - Alur pembaruan: **Cek Rilis** -> **Unduh APK** -> **Pasang Pembaruan**.
 - Pemasangan memakai `FileProvider` + `ACTION_VIEW` installer Android; jika izin "sumber tidak dikenal" belum aktif, aplikasi akan membuka pengaturan izin untuk paket ini.
 - Sumber pembaruan hanya GitHub Releases repo ini (bukan Play Store/App Store).
 
-### 6) Keamanan & pertahanan lokal
+### 8) Keamanan & pertahanan lokal
 - **Isolasi data per-UID** (contoh area penyimpanan lokal):
   - `avatars/<uid>/`
   - `chat_media/<uid>/`
   - `nostr_vault/<uid-aman>/`
 - Cadangan akun lokal terenkripsi memakai format `RIRC_BK1:` / berkas `.rirc` (untuk pemulihan akun di perangkat).
-- Diagnostik disanitasi agar tidak membocorkan data sensitif.
-- Guard encoding UTF-8 tanpa BOM untuk mencegah masalah karakter/mojibake (`RircMojibakeTest`).
-- Anti-spam ingest sisi klien (`RircSpamFilter`) untuk menahan pola spam/noise sebelum masuk room.
+- Filter anti-spam lokal untuk membatasi flood/hashtag/URL massal.
 
-> Catatan privasi: rIRC tidak menulis rahasia sensitif (kunci privat/sandi/token) ke log.
+## Perintah Slash
 
-## Identitas Visual
+| Perintah | Fungsi |
+|---|---|
+| `/help` | Menampilkan bantuan perintah |
+| `/join <#channel>` | Masuk/buka tab kanal |
+| `/createchannel <nama> [topik]` | Membuat/membuka kanal |
+| `/msg <nick> <pesan>` | Mengirim DM |
+| `/me <aksi>` | Aksi gaya IRC |
+| `/whois <nick\|pubkey>` | Melihat profil pengguna |
+| `/profile` | Buka/edit profil |
+| `/setting` | Buka pengaturan |
 
-- **Mark logo:** balon obrolan dengan simbol `#` dan gelombang sinyal (navy/merah di latar putih, tanpa teks berlebih).
-- Sumber ikon: `app/src/main/res/mipmap-*` dan `app/src/main/res/drawable/ic_launcher_foreground.xml`.
-- **Palet:** `#0B1F3A` (navy), `#132E54` (navy muda), `#FFFFFF` (putih), `#F4F7FB` (latar), `#D62828` (merah), `#B91C1C` (merah tua).
+## Privasi & Data
 
-## Struktur Proyek (ringkas)
+- rIRC tidak memakai Firebase dan tidak memakai analytics/tracker iklan.
+- Data profil/avatar/media/riwayat/preferensi disimpan lokal di perangkat (per akun).
+- DM dapat dikirim terenkripsi lewat relay (NIP-04) saat identitas pubkey peer tersedia.
+- Cek pembaruan mengakses endpoint GitHub Releases.
+- Backup akun lokal bersifat sensitif; simpan dengan aman.
 
-```text
-app/src/main/java/com/sixcy/randooomirc/
-  auth/      -> penyimpanan akun lokal, vault, backup codec
-  data/      -> repository chat, filter spam
-  nostr/     -> model/event/relay/signer/crypto lokal
-  notify/    -> aturan & notifikasi chat/CUY
-  ui/        -> layar auth/chat/update, model UI, tema
-  update/    -> cek rilis GitHub, download & pasang APK
-docs/
-  privacy-policy.html
-  release-notes-github.md
-```
+Dokumen privasi: [`PRIVACY.md`](./PRIVACY.md)
 
-## Build, Tes, dan Verifikasi (Windows PowerShell 5.1)
+## Build & Jalankan
+
+Prasyarat:
+- Android Studio / Android SDK
+- JDK 21 (proyek ini memakai JBR dari Android Studio)
 
 ```powershell
+# Debug
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-.\gradlew.bat testDebugUnitTest assembleDebug
+$env:Path = "C:\Program Files\Android\Android Studio\jbr\bin;" + $env:Path
+.\gradlew.bat :app:assembleDebug
+
+# Release (unsigned)
+.\gradlew.bat :app:assembleRelease -x lintVitalRelease
 ```
 
-APK debug hasil build:
-- `app\build\outputs\apk\debug\app-debug.apk`
+> Catatan: signing release produksi belum dikonfigurasi di repo; APK rilis debug-key bisa ditandatangani lokal dengan `apksigner`.
 
-Hitung SHA-256:
+## Catatan Rilis
 
-```powershell
-Get-FileHash .\app\build\outputs\apk\debug\app-debug.apk -Algorithm SHA256
-```
+- Versi saat ini: **1.0.4** (`versionCode 5`)
+- Changelog: [`CHANGELOG.md`](./CHANGELOG.md)
+- Distribusi: [GitHub Releases](https://github.com/Sixcy-26/rIRC/releases)
 
-### Tabel verifikasi integritas APK
-
-| File | SHA-256 | Keterangan |
-|---|---|---|
-| `app-debug.apk` | `53CD710052497D67CAF1B0A62839FB3BC7082AEFFFC5838B632810E1DD58FFC0` | Contoh hash verifikasi build debug lokal sebelumnya; **ganti dengan hash APK rilis yang diunggah** |
-
-## Distribusi Rilis
-
-- Rilis didistribusikan mandiri lewat **GitHub Releases**: https://github.com/Sixcy-26/rIRC/releases
-- Ini **bukan** rilis resmi Google Play Store atau App Store.
-- Selalu verifikasi SHA-256 sebelum memasang APK.
-
-## FAQ / Troubleshooting
-
-### Kenapa media `rirc://media/...` tidak muncul di perangkat lain?
-`rirc://media/...` adalah referensi **file lokal** di perangkat (per akun/UID). Jika file lokal dihapus, cache dibersihkan, atau pindah perangkat tanpa memindahkan data lokal yang relevan, preview media bisa tidak tersedia.
-
-### Kenapa ada pesan/aktivitas dibatasi atau masuk Status?
-rIRC memakai filter anti-spam sisi klien (`RircSpamFilter`) untuk pola tertentu (mis. burst/duplikasi/spam massal). Ini untuk menjaga room tetap nyaman. Cek tab **Status** dan pengaturan Diagnostik.
-
-### Kenapa teks bisa rusak (mojibake) kalau file diedit salah encoding?
-Sumber rIRC dijaga sebagai **UTF-8 tanpa BOM** dan ada tes guard (`RircMojibakeTest`). Saat mengedit file, pastikan editor/skrip menyimpan sebagai UTF-8 (tanpa BOM).
-
-### Kenapa aplikasi minta izin pasang aplikasi?
-Saat pembaruan diunduh dari GitHub Releases, Android bisa meminta izin pemasangan dari sumber ini. Itu normal untuk distribusi mandiri di luar Play Store. Tetap verifikasi SHA-256 sebelum memasang.
-
-### Apakah rIRC sama dengan Randooom 2.0?
-Tidak. rIRC adalah aplikasi/proyek mandiri (`com.sixcy.randooomirc`). Fitur/arsitektur Randooom 2.0 tidak otomatis menjadi fitur rIRC.
-
-## Kebijakan Privasi
-
-- Dokumen privasi di repo: [`docs/privacy-policy.html`](./docs/privacy-policy.html)
-- GitHub Pages (aktifkan Pages jika belum): `https://sixcy-26.github.io/rIRC/privacy-policy.html`
-
-## Kontribusi
-
-- Jaga perubahan tetap fokus ke namespace `com.sixcy.randooomirc`.
-- Jangan commit rahasia/data sensitif (`local.properties`, keystore, token, backup `.rirc`, dump sesi).
-- Jalankan tes + build sebelum PR/rilis.
-
-## Lisensi
-
-Lihat ketentuan lisensi yang berlaku pada repositori ini (tambahkan file `LICENSE` jika belum ada).
+---
+Made with Kotlin + Jetpack Compose.

@@ -6,9 +6,11 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +38,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
@@ -100,6 +104,7 @@ import com.sixcy.randooomirc.ui.model.ConnectionState
 import com.sixcy.randooomirc.ui.model.RircChatRow
 import com.sixcy.randooomirc.ui.model.RircUiState
 import com.sixcy.randooomirc.ui.model.UserRole
+import coil.compose.AsyncImage
 import com.sixcy.randooomirc.ui.theme.IrcMonospaceSmallStyle
 import com.sixcy.randooomirc.ui.theme.IrcMonospaceTextStyle
 import com.sixcy.randooomirc.ui.theme.RIRCTheme
@@ -181,6 +186,25 @@ fun RircChatRoute(
         onOpenUpdateRelease = onOpenUpdateRelease,
         onDismissUpdate = onDismissUpdate,
         onCopyUpdateSha = onCopyUpdateSha,
+        onSelectMessageForAction = viewModel::onSelectMessageForAction,
+        onReplyToMessage = viewModel::onReplyToMessage,
+        onCancelReply = viewModel::onCancelReply,
+        onReactToMessage = viewModel::onReactToMessage,
+        onHideMessageForMe = viewModel::onHideMessageForMe,
+        onDeleteMyMessage = viewModel::onDeleteMyMessage,
+        onRetryFailedMessage = viewModel::onRetryFailedMessage,
+        onCloseTab = viewModel::onCloseTab,
+        onJoinPopularRoom = viewModel::onJoinPopularRoom,
+        onToggleEmoteAnimations = viewModel::onToggleEmoteAnimations,
+        onSetChatFontScale = viewModel::onSetChatFontScale,
+        onUnblockUser = viewModel::onUnblockUser,
+        onRelayInputChange = viewModel::onRelayInputChange,
+        onAddRelay = viewModel::onAddRelay,
+        onRemoveRelay = viewModel::onRemoveRelay,
+        onResetRelays = viewModel::onResetRelays,
+        onTestRelays = viewModel::onTestRelays,
+        onExportActiveRoom = viewModel::onExportActiveRoom,
+        onClearActiveRoomHistory = viewModel::onClearActiveRoomHistory,
         modifier = modifier,
     )
 }
@@ -232,6 +256,25 @@ fun RircChatScreen(
     onDismissUpdate: () -> Unit = {},
     onCopyUpdateSha: () -> Unit = {},
     onClearSpamInActiveRoom: () -> Unit = {},
+    onSelectMessageForAction: (RircChatRow.Message?) -> Unit = {},
+    onReplyToMessage: (RircChatRow.Message) -> Unit = {},
+    onCancelReply: () -> Unit = {},
+    onReactToMessage: (RircChatRow.Message, String) -> Unit = { _, _ -> },
+    onHideMessageForMe: (RircChatRow.Message) -> Unit = {},
+    onDeleteMyMessage: (RircChatRow.Message) -> Unit = {},
+    onRetryFailedMessage: (RircChatRow.Message) -> Unit = {},
+    onCloseTab: (String) -> Unit = {},
+    onJoinPopularRoom: (String) -> Unit = {},
+    onToggleEmoteAnimations: () -> Unit = {},
+    onSetChatFontScale: (Float) -> Unit = {},
+    onUnblockUser: (String) -> Unit = {},
+    onRelayInputChange: (String) -> Unit = {},
+    onAddRelay: () -> Unit = {},
+    onRemoveRelay: (String) -> Unit = {},
+    onResetRelays: () -> Unit = {},
+    onTestRelays: () -> Unit = {},
+    onExportActiveRoom: () -> Unit = {},
+    onClearActiveRoomHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchOpen by remember { mutableStateOf(false) }
@@ -289,6 +332,9 @@ fun RircChatScreen(
                         onQuickCommand = onQuickCommand,
                         onCuyPing = onCuyPing,
                         onPickChatMedia = onPickChatMedia,
+                        onCancelReply = onCancelReply,
+                        onCloseTab = onCloseTab,
+                        onJoinPopularRoom = onJoinPopularRoom,
                     )
                 }
             },
@@ -372,6 +418,10 @@ fun RircChatScreen(
                         else -> ChatLog(
                             rows = filteredRows,
                             onOpenMedia = onOpenMedia,
+                            onLongPressMessage = { onSelectMessageForAction(it) },
+                            onTapReaction = { msg, emoji -> onReactToMessage(msg, emoji) },
+                            chatFontScale = state.chatFontScale,
+                            emoteAnimationsEnabled = state.emoteAnimationsEnabled,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -411,8 +461,13 @@ fun RircChatScreen(
         if (state.selectedProfileUser != null) {
             val user = state.selectedProfileUser
             SimpleInfoOverlay(title = "Profil", onClose = onDismissProfilePopup) {
-                Text("Nama: ${user.nick}", style = IrcMonospaceSmallStyle, color = RircOffWhite)
-                Text("Lokasi: " + user.location.ifBlank { "-" }, style = IrcMonospaceSmallStyle, color = RircOffWhite)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    UserAvatar(name = user.nick, avatarPath = user.avatarPath, size = 48.dp)
+                    Column {
+                        Text("Nama: ${user.nick}", style = IrcMonospaceSmallStyle, color = RircOffWhite)
+                        Text("Lokasi: " + user.location.ifBlank { "-" }, style = IrcMonospaceSmallStyle, color = RircOffWhite)
+                    }
+                }
                 if (user.verifiedLabel != null) {
                     Text(user.verifiedLabel, style = IrcMonospaceSmallStyle, color = RircMuted)
                 }
@@ -425,6 +480,95 @@ fun RircChatScreen(
                         onClick = onHideSelectedUser,
                         colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite),
                     ) { Text("Sembunyikan untuk saya") }
+                }
+            }
+        }
+        val actionMsg = state.selectedMessageForAction
+        if (actionMsg != null) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val quickReactions = listOf(
+                "\uD83D\uDC4D",
+                "\u2764\uFE0F",
+                "\uD83D\uDE02",
+                "\uD83D\uDD25",
+                "\uD83D\uDC4F",
+                "\uD83D\uDE2E",
+            )
+            SimpleInfoOverlay(title = "Aksi Pesan", onClose = { onSelectMessageForAction(null) }) {
+                Text(
+                    text = "<${actionMsg.senderNick}> ${actionMsg.content}",
+                    style = IrcMonospaceSmallStyle,
+                    color = RircOffWhite,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (actionMsg.eventId != null) {
+                    Text("Reaksi cepat:", style = IrcMonospaceSmallStyle, color = RircMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        quickReactions.forEachIndexed { idx, emoji ->
+                            val parsed = remember(emoji) {
+                                RircEmoteParser.parse(emoji).filterIsInstance<MessageSegment.Emote>().firstOrNull()
+                            }
+                            Surface(
+                                color = RircNavy,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, RircBorder),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clickable { onReactToMessage(actionMsg, emoji) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (parsed != null) {
+                                        AnimatedEmote(
+                                            emote = parsed,
+                                            fontSize = 20.sp,
+                                            phaseOffset = (idx * 0.16f) % 1f,
+                                        )
+                                    } else {
+                                        Text(emoji, style = IrcMonospaceTextStyle)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Button(
+                    onClick = { onReplyToMessage(actionMsg) },
+                    colors = ButtonDefaults.buttonColors(containerColor = RircRed, contentColor = RircWhite),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Balas") }
+                Button(
+                    onClick = {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("pesan rirc", actionMsg.content))
+                        Toast.makeText(ctx, "Pesan disalin", Toast.LENGTH_SHORT).show()
+                        onSelectMessageForAction(null)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Salin Teks") }
+                if (actionMsg.deliveryStatus == com.sixcy.randooomirc.ui.model.MessageDeliveryStatus.FAILED && actionMsg.isMine) {
+                    Button(
+                        onClick = { onRetryFailedMessage(actionMsg) },
+                        colors = ButtonDefaults.buttonColors(containerColor = RircRed, contentColor = RircWhite),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Coba Kirim Lagi") }
+                }
+                Button(
+                    onClick = { onHideMessageForMe(actionMsg) },
+                    colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Sembunyikan untuk saya") }
+                if (actionMsg.isMine) {
+                    Button(
+                        onClick = { onDeleteMyMessage(actionMsg) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7A1C1C), contentColor = RircWhite),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Hapus Pesan") }
                 }
             }
         }
@@ -488,6 +632,16 @@ fun RircChatScreen(
                 onToggleNotifSound = onToggleNotifSound,
                 onToggleNotifVibrate = onToggleNotifVibrate,
                 onToggleNotifCuyVibrate = onToggleNotifCuyVibrate,
+                onToggleEmoteAnimations = onToggleEmoteAnimations,
+                onSetChatFontScale = onSetChatFontScale,
+                onUnblockUser = onUnblockUser,
+                onRelayInputChange = onRelayInputChange,
+                onAddRelay = onAddRelay,
+                onRemoveRelay = onRemoveRelay,
+                onResetRelays = onResetRelays,
+                onTestRelays = onTestRelays,
+                onExportActiveRoom = onExportActiveRoom,
+                onClearActiveRoomHistory = onClearActiveRoomHistory,
                 onCheckUpdate = onCheckUpdate,
                 onOpenUpdateRelease = onOpenUpdateRelease,
                 onDismissUpdate = onDismissUpdate,
@@ -597,10 +751,34 @@ private fun RircTopBar(
     )
 }
 
+private val RircNickPalette = listOf(
+    Color(0xFF7EE787),
+    Color(0xFF79C0FF),
+    Color(0xFFFFD166),
+    Color(0xFFD2A8FF),
+    Color(0xFFFFA657),
+    Color(0xFF56D4DD),
+    Color(0xFFFF9ECE),
+    Color(0xFFB3F0A8),
+    Color(0xFFFFC170),
+    Color(0xFFA5D6FF),
+)
+
+private fun nickColorFor(nick: String, isMine: Boolean): Color {
+    if (isMine) return RircRed
+    val hash = nick.trim().lowercase().hashCode()
+    val index = ((hash % RircNickPalette.size) + RircNickPalette.size) % RircNickPalette.size
+    return RircNickPalette[index]
+}
+
 @Composable
 private fun ChatLog(
     rows: List<RircChatRow>,
     onOpenMedia: (String) -> Unit = {},
+    onLongPressMessage: (RircChatRow.Message) -> Unit = {},
+    onTapReaction: (RircChatRow.Message, String) -> Unit = { _, _ -> },
+    chatFontScale: Float = 1.0f,
+    emoteAnimationsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -619,13 +797,28 @@ private fun ChatLog(
         contentPadding = PaddingValues(bottom = 8.dp),
     ) {
         items(items = rows, key = { it.canonicalKey }) { row ->
-            ChatRowItem(row = row, onOpenMedia = onOpenMedia)
+            ChatRowItem(
+                row = row,
+                onOpenMedia = onOpenMedia,
+                onLongPressMessage = onLongPressMessage,
+                onTapReaction = onTapReaction,
+                chatFontScale = chatFontScale,
+                emoteAnimationsEnabled = emoteAnimationsEnabled,
+            )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRowItem(row: RircChatRow, onOpenMedia: (String) -> Unit = {}) {
+private fun ChatRowItem(
+    row: RircChatRow,
+    onOpenMedia: (String) -> Unit = {},
+    onLongPressMessage: (RircChatRow.Message) -> Unit = {},
+    onTapReaction: (RircChatRow.Message, String) -> Unit = { _, _ -> },
+    chatFontScale: Float = 1.0f,
+    emoteAnimationsEnabled: Boolean = true,
+) {
     val baseColor = RircOffWhite
     val accent = RircRed
     val muted = RircMuted
@@ -643,30 +836,158 @@ private fun ChatRowItem(row: RircChatRow, onOpenMedia: (String) -> Unit = {}) {
                 )
             }
             is RircChatRow.Message -> {
-                if (row.replyTo != null) {
-                    Text(
-                        text = "> ${row.replyTo.authorNick}: ${row.replyTo.message}",
-                        style = IrcMonospaceSmallStyle,
-                        color = muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 54.dp, bottom = 2.dp),
-                    )
+                val nickColor = remember(row.senderNick, row.isMine) { nickColorFor(row.senderNick, row.isMine) }
+                val statusLabel: Pair<String, Color>? = if (row.isMine) {
+                    when (row.deliveryStatus) {
+                        com.sixcy.randooomirc.ui.model.MessageDeliveryStatus.PENDING -> " ..." to muted
+                        com.sixcy.randooomirc.ui.model.MessageDeliveryStatus.SENT -> " \u2713" to Color(0xFF7EE787)
+                        com.sixcy.randooomirc.ui.model.MessageDeliveryStatus.FAILED -> " !" to RircRed
+                        null -> null
+                    }
+                } else {
+                    null
                 }
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = muted)) { append("[${row.timeLabel}] ") }
-                        if (row.isAction) {
-                            withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) { append("* ${row.senderNick} ") }
-                            withStyle(SpanStyle(color = baseColor)) { append(row.content) }
-                        } else {
-                            withStyle(SpanStyle(color = if (row.isMine) accent else RircWhite, fontWeight = FontWeight.SemiBold)) { append("<${row.senderNick}> ") }
-                            withStyle(SpanStyle(color = baseColor)) { append(row.content) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { onLongPressMessage(row) },
+                        )
+                        .padding(vertical = 1.dp),
+                ) {
+                    if (row.replyTo != null) {
+                        Text(
+                            text = "> ${row.replyTo.authorNick}: ${row.replyTo.message}",
+                            style = IrcMonospaceSmallStyle,
+                            color = muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 54.dp, bottom = 2.dp),
+                        )
+                    }
+                    val msgStyle = IrcMonospaceTextStyle.copy(fontSize = IrcMonospaceTextStyle.fontSize * chatFontScale, lineHeight = IrcMonospaceTextStyle.lineHeight * chatFontScale)
+                    val parsedSegments = remember(row.content) { RircEmoteParser.parse(row.content) }
+                    val emotesEnabled = emoteAnimationsEnabled
+                    val hasEmotes = remember(parsedSegments, emotesEnabled) { emotesEnabled && RircEmoteParser.containsEmote(parsedSegments) }
+                    val emoteOnly = remember(parsedSegments, emotesEnabled) { emotesEnabled && RircEmoteParser.isEmoteOnly(parsedSegments) }
+                    val emotesList = remember(parsedSegments) { parsedSegments.filterIsInstance<MessageSegment.Emote>() }
+
+                    if (emoteOnly && emotesList.size <= RircEmoteParser.MAX_JUMBO_EMOTES && !row.isAction) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = muted)) { append("[${row.timeLabel}] ") }
+                                withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.SemiBold)) { append("<${row.senderNick}>") }
+                                statusLabel?.let { (label, color) ->
+                                    withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(label) }
+                                }
+                            },
+                            style = msgStyle,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 54.dp, top = 4.dp, bottom = 2.dp),
+                        ) {
+                            emotesList.forEachIndexed { idx, emote ->
+                                AnimatedEmote(
+                                    emote = emote,
+                                    fontSize = if (emote.isTextEmoticon) 22.sp else 30.sp,
+                                    phaseOffset = (idx * 0.19f) % 1f,
+                                    baseTextStyle = IrcMonospaceTextStyle,
+                                )
+                            }
                         }
-                    },
-                    style = IrcMonospaceTextStyle,
-                )
-                val mediaUrl = row.mediaUrl ?: row.content.takeIf { it.startsWith("rirc://media/") }
+                    } else if (hasEmotes) {
+                        val inlineContent = rememberEmoteInlineContent(
+                            segments = parsedSegments,
+                            fontSize = IrcMonospaceTextStyle.fontSize,
+                            baseTextStyle = IrcMonospaceTextStyle,
+                        )
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = muted)) { append("[${row.timeLabel}] ") }
+                                if (row.isAction) {
+                                    withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.SemiBold)) { append("* ${row.senderNick} ") }
+                                } else {
+                                    withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.SemiBold)) { append("<${row.senderNick}> ") }
+                                }
+                                var emoteIdx = 0
+                                parsedSegments.forEach { seg ->
+                                    when (seg) {
+                                        is MessageSegment.Text -> withStyle(SpanStyle(color = baseColor)) { append(seg.value) }
+                                        is MessageSegment.Emote -> {
+                                            appendInlineContent("emote_$emoteIdx", seg.raw)
+                                            emoteIdx++
+                                        }
+                                    }
+                                }
+                                statusLabel?.let { (label, color) ->
+                                    withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(label) }
+                                }
+                            },
+                            inlineContent = inlineContent,
+                            style = msgStyle,
+                        )
+                    } else {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = muted)) { append("[${row.timeLabel}] ") }
+                                if (row.isAction) {
+                                    withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.SemiBold)) { append("* ${row.senderNick} ") }
+                                    withStyle(SpanStyle(color = baseColor)) { append(row.content) }
+                                } else {
+                                    withStyle(SpanStyle(color = nickColor, fontWeight = FontWeight.SemiBold)) { append("<${row.senderNick}> ") }
+                                    withStyle(SpanStyle(color = baseColor)) { append(row.content) }
+                                }
+                                statusLabel?.let { (label, color) ->
+                                    withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(label) }
+                                }
+                            },
+                            style = msgStyle,
+                        )
+                    }
+                    if (row.reactions.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(start = 54.dp, top = 4.dp),
+                        ) {
+                            items(row.reactions.entries.toList(), key = { it.key }) { (emoji, count) ->
+                                val emoteSeg = remember(emoji) {
+                                    RircEmoteParser.parse(emoji).filterIsInstance<MessageSegment.Emote>().firstOrNull()
+                                }
+                                Surface(
+                                    color = RircNavy,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, RircBorder),
+                                    modifier = Modifier.clickable { onTapReaction(row, emoji) },
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        if (emoteSeg != null) {
+                                            AnimatedEmote(
+                                                emote = emoteSeg,
+                                                fontSize = 13.sp,
+                                                baseTextStyle = IrcMonospaceSmallStyle,
+                                            )
+                                        } else {
+                                            Text(emoji, style = IrcMonospaceSmallStyle, color = RircOffWhite)
+                                        }
+                                        Text(count.toString(), style = IrcMonospaceSmallStyle, color = RircOffWhite)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val mediaUrl = row.mediaUrl
+                    ?: row.content.takeIf { it.startsWith("rirc://media/") }
+                    ?: row.content.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }?.takeIf { u ->
+                        u.matches(Regex(".*\\.(png|jpe?g|gif|webp)(\\?.*)?$", RegexOption.IGNORE_CASE)) || u.contains("/upload")
+                    }
                 if (mediaUrl != null) {
                     val thumbBitmap = remember(row.mediaLocalPath) {
                         row.mediaLocalPath?.let { path ->
@@ -679,6 +1000,17 @@ private fun ChatRowItem(row: RircChatRow, onOpenMedia: (String) -> Unit = {}) {
                     if (thumbBitmap != null) {
                         Image(
                             bitmap = thumbBitmap.asImageBitmap(),
+                            contentDescription = "Lampiran media",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .padding(start = 54.dp, top = 4.dp)
+                                .size(width = 180.dp, height = 120.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable { onOpenMedia(mediaUrl) },
+                        )
+                    } else if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
+                        AsyncImage(
+                            model = mediaUrl,
                             contentDescription = "Lampiran media",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -758,40 +1090,78 @@ private fun UserPanel(
     }
 }
 
+
+@Composable
+private fun UserAvatar(name: String, avatarPath: String?, size: androidx.compose.ui.unit.Dp = 28.dp) {
+    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    val bg = nickColorFor(name, false)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg.copy(alpha = 0.25f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!avatarPath.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarPath,
+                contentDescription = name,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text(initial, color = bg, style = IrcMonospaceSmallStyle, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @Composable
 private fun UserRow(user: ChatUser, onClick: () -> Unit) {
-    Column(
+    val online = user.isOnline()
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = buildAnnotatedString {
-                val prefix = user.rolePrefix
-                if (prefix.isNotEmpty()) {
-                    withStyle(SpanStyle(color = RircRed, fontWeight = FontWeight.Bold)) { append(prefix) }
-                }
-                withStyle(SpanStyle(color = RircWhite)) { append(user.nick) }
-            },
-            style = IrcMonospaceTextStyle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val subtitle = when {
-            user.verifiedLabel != null -> user.verifiedLabel
-            user.role == UserRole.OWNER -> "Pengelola channel"
-            user.role == UserRole.MOD -> "Moderator"
-            user.role == UserRole.TRUSTED -> "Dipercaya"
-            else -> "Anggota"
+        UserAvatar(name = user.nick, avatarPath = user.avatarPath, size = 30.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = buildAnnotatedString {
+                    val prefix = user.rolePrefix
+                    if (prefix.isNotEmpty()) {
+                        withStyle(SpanStyle(color = RircRed, fontWeight = FontWeight.Bold)) { append(prefix) }
+                    }
+                    withStyle(SpanStyle(color = nickColorFor(user.nick, false), fontWeight = FontWeight.SemiBold)) { append(user.nick) }
+                },
+                style = IrcMonospaceTextStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val roleLabel = when {
+                user.verifiedLabel != null -> user.verifiedLabel
+                user.role == UserRole.OWNER -> "Pengelola channel"
+                user.role == UserRole.MOD -> "Moderator"
+                user.role == UserRole.TRUSTED -> "Dipercaya"
+                else -> "Anggota"
+            }
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = if (online) Color(0xFF7EE787) else RircMuted, fontWeight = FontWeight.SemiBold)) {
+                        append(if (online) "\u25CF Online" else "\u25CF Offline")
+                    }
+                    withStyle(SpanStyle(color = RircMuted)) {
+                        append(" \u2022 ")
+                        append(roleLabel)
+                    }
+                },
+                style = IrcMonospaceSmallStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(
-            text = subtitle,
-            style = IrcMonospaceSmallStyle,
-            color = RircMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 
@@ -804,6 +1174,9 @@ private fun RircBottomStack(
     onQuickCommand: (String) -> Unit,
     onCuyPing: () -> Unit,
     onPickChatMedia: () -> Unit,
+    onCancelReply: () -> Unit = {},
+    onCloseTab: (String) -> Unit = {},
+    onJoinPopularRoom: (String) -> Unit = {},
 ) {
     Surface(
         color = RircNavyDark,
@@ -827,11 +1200,98 @@ private fun RircBottomStack(
                     tabs = state.tabs,
                     activeTabId = state.activeTabId,
                     onTabSelected = onTabSelected,
+                    onCloseTab = onCloseTab,
                 )
                 CommandChipsRow(
                     nick = state.myNick,
                     onQuickCommand = onQuickCommand,
+                    onJoinPopularRoom = onJoinPopularRoom,
                 )
+                val input = state.inputText
+                val slashSuggestions = remember(input) {
+                    val cmds = listOf("/help", "/me ", "/join ", "/msg ", "/whois ", "/createchannel ", "/profile", "/setting")
+                    if (input.startsWith("/") && !input.contains(" ")) cmds.filter { it.startsWith(input, ignoreCase = true) } else emptyList()
+                }
+                val mentionQuery = remember(input) { input.substringAfterLast('@', missingDelimiterValue = "").takeIf { input.contains('@') && !input.substringAfterLast('@').contains(' ') } }
+                val mentionSuggestions = remember(mentionQuery, state.users) {
+                    val q = mentionQuery?.trim().orEmpty()
+                    if (q.isEmpty() && !input.endsWith("@")) emptyList()
+                    else state.users.map { it.nick }.distinct().filter { it.startsWith(q, ignoreCase = true) }.take(6)
+                }
+                if (slashSuggestions.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(slashSuggestions, key = { it }) { cmd ->
+                            AssistChip(
+                                onClick = { onInputChanged(cmd) },
+                                label = { Text(cmd, style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = RircNavy, labelColor = RircOffWhite),
+                                border = BorderStroke(1.dp, RircBorder),
+                            )
+                        }
+                    }
+                }
+                if (mentionSuggestions.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item { Text("Mention:", style = IrcMonospaceSmallStyle, color = RircMuted) }
+                        items(mentionSuggestions, key = { it }) { nickSuggestion ->
+                            AssistChip(
+                                onClick = {
+                                    val prefix = input.substringBeforeLast('@')
+                                    onInputChanged("$prefix@$nickSuggestion ")
+                                },
+                                label = { Text("@$nickSuggestion", style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = RircNavy, labelColor = RircOffWhite),
+                                border = BorderStroke(1.dp, RircBorder),
+                            )
+                        }
+                    }
+                }
+                var showEmotePicker by remember { mutableStateOf(false) }
+                if (showEmotePicker) {
+                    val quickEmotes = listOf("😀", "😂", "😍", "😎", "🔥", "👍", "🎉", "❤️", "😭", "🤔", ":)", ":D", "<3", "o/", ";)", ":P", "T_T")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        items(quickEmotes, key = { "em-$it" }) { emote ->
+                            AssistChip(
+                                onClick = {
+                                    val sep = if (input.isEmpty() || input.endsWith(" ")) "" else " "
+                                    onInputChanged(input + sep + emote + " ")
+                                    showEmotePicker = false
+                                },
+                                label = { Text(emote, style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                                colors = AssistChipDefaults.assistChipColors(containerColor = RircNavy, labelColor = RircOffWhite),
+                                border = BorderStroke(1.dp, RircBorder),
+                            )
+                        }
+                    }
+                }
+                state.activeConversation.replyTo?.let { reply ->
+                    Surface(
+                        color = RircNavy,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, RircBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "Membalas ${reply.authorNick}: ${reply.message}",
+                                style = IrcMonospaceSmallStyle,
+                                color = RircOffWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onCancelReply,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Batal balas", tint = RircMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
                 InputRow(
                     nick = state.myNick,
                     inputText = state.inputText,
@@ -839,6 +1299,7 @@ private fun RircBottomStack(
                     onSend = onSend,
                     onCuyPing = onCuyPing,
                     onPickChatMedia = onPickChatMedia,
+                    onToggleEmotePicker = { showEmotePicker = !showEmotePicker },
                 )
             }
         }
@@ -850,6 +1311,7 @@ private fun TabSwitcher(
     tabs: List<ChatTab>,
     activeTabId: String,
     onTabSelected: (String) -> Unit,
+    onCloseTab: (String) -> Unit = {},
 ) {
     val statusTabs = tabs.filter { it.type == ChatTabType.STATUS }
     val channelTabs = tabs.filter { it.type == ChatTabType.CHANNEL }
@@ -860,14 +1322,14 @@ private fun TabSwitcher(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(items = statusTabs, key = { it.id }) { tab ->
-            TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected)
+            TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected, onCloseTab = onCloseTab)
         }
         if (channelTabs.isNotEmpty()) {
             item(key = "label-kanal") {
                 Text("Kanal", style = IrcMonospaceSmallStyle, color = RircMuted, modifier = Modifier.padding(start = 2.dp))
             }
             items(items = channelTabs, key = { it.id }) { tab ->
-                TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected)
+                TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected, onCloseTab = onCloseTab)
             }
         }
         if (dmTabs.isNotEmpty()) {
@@ -875,7 +1337,7 @@ private fun TabSwitcher(
                 Text("DM", style = IrcMonospaceSmallStyle, color = RircMuted, modifier = Modifier.padding(start = 2.dp))
             }
             items(items = dmTabs, key = { it.id }) { tab ->
-                TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected)
+                TabChip(tab = tab, selected = tab.id == activeTabId, onTabSelected = onTabSelected, onCloseTab = onCloseTab)
             }
         }
     }
@@ -886,14 +1348,20 @@ private fun TabChip(
     tab: ChatTab,
     selected: Boolean,
     onTabSelected: (String) -> Unit,
+    onCloseTab: (String) -> Unit = {},
 ) {
     val label = "[${tab.label}]"
+    val closable = tab.type == ChatTabType.DIRECT_MESSAGE || (tab.type == ChatTabType.CHANNEL && !tab.label.equals("#indonesia", ignoreCase = true))
+    var showClose by remember(tab.id) { mutableStateOf(false) }
     Surface(
         color = if (selected) RircRed else RircNavy,
         contentColor = RircWhite,
         shape = MaterialTheme.shapes.small,
         border = if (selected) null else BorderStroke(1.dp, RircBorder),
-        modifier = Modifier.clickable { onTabSelected(tab.id) },
+        modifier = Modifier.combinedClickable(
+            onClick = { if (showClose) showClose = false else onTabSelected(tab.id) },
+            onLongClick = { if (closable) showClose = !showClose },
+        ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -916,6 +1384,15 @@ private fun TabChip(
                     )
                 }
             }
+            if (showClose && closable) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "x",
+                    style = IrcMonospaceSmallStyle,
+                    color = RircWhite,
+                    modifier = Modifier.clickable { onCloseTab(tab.id); showClose = false },
+                )
+            }
         }
     }
 }
@@ -924,31 +1401,59 @@ private fun TabChip(
 private fun CommandChipsRow(
     nick: String,
     onQuickCommand: (String) -> Unit,
+    onJoinPopularRoom: (String) -> Unit = {},
 ) {
     val commands = listOf("/me ", "/whois ", "/join ", "/msg ", "/help")
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        item(key = "nick-badge") {
-            Text(
-                text = "[$nick]",
-                style = IrcMonospaceSmallStyle,
-                color = RircMuted,
-                maxLines = 1,
-                modifier = Modifier.padding(end = 2.dp),
-            )
+    val popularRooms = listOf("indonesia", "ngobrol", "teknologi", "game", "musik", "random")
+    var showRooms by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item(key = "nick-badge") {
+                Text(
+                    text = "[$nick]",
+                    style = IrcMonospaceSmallStyle,
+                    color = RircMuted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 2.dp),
+                )
+            }
+            item(key = "rooms") {
+                AssistChip(
+                    onClick = { showRooms = !showRooms },
+                    label = { Text("Room", style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = RircNavy.copy(alpha = 0.8f), labelColor = RircOffWhite),
+                    border = BorderStroke(1.dp, RircBorder),
+                )
+            }
+            items(commands) { cmd ->
+                AssistChip(
+                    onClick = { onQuickCommand(cmd) },
+                    label = { Text(cmd.trim(), style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = RircNavy.copy(alpha = 0.8f),
+                        labelColor = RircOffWhite,
+                    ),
+                    border = BorderStroke(1.dp, RircBorder),
+                )
+            }
         }
-        items(commands) { cmd ->
-            AssistChip(
-                onClick = { onQuickCommand(cmd) },
-                label = { Text(cmd.trim(), style = IrcMonospaceSmallStyle, color = RircOffWhite) },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = RircNavy.copy(alpha = 0.8f),
-                    labelColor = RircOffWhite,
-                ),
-                border = BorderStroke(1.dp, RircBorder),
-            )
+        if (showRooms) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                item(key = "rooms-label") {
+                    Text("Populer:", style = IrcMonospaceSmallStyle, color = RircMuted)
+                }
+                items(popularRooms, key = { it }) { room ->
+                    AssistChip(
+                        onClick = { onJoinPopularRoom(room); showRooms = false },
+                        label = { Text("#$room", style = IrcMonospaceSmallStyle, color = RircOffWhite) },
+                        colors = AssistChipDefaults.assistChipColors(containerColor = RircNavy, labelColor = RircOffWhite),
+                        border = BorderStroke(1.dp, RircBorder),
+                    )
+                }
+            }
         }
     }
 }
@@ -961,6 +1466,7 @@ private fun InputRow(
     onSend: () -> Unit,
     onCuyPing: () -> Unit,
     onPickChatMedia: () -> Unit,
+    onToggleEmotePicker: () -> Unit = {},
 ) {
     val canSend = inputText.isNotBlank()
     Row(
@@ -974,6 +1480,9 @@ private fun InputRow(
                 contentDescription = stringResource(R.string.action_camera),
                 tint = RircOffWhite,
             )
+        }
+        IconButton(onClick = onToggleEmotePicker, modifier = Modifier.size(36.dp)) {
+            Text(":)", color = RircOffWhite, style = IrcMonospaceSmallStyle, fontWeight = FontWeight.Bold)
         }
         OutlinedTextField(
             value = inputText,
@@ -1217,6 +1726,16 @@ private fun SettingsOverlay(
     onToggleNotifSound: () -> Unit = {},
     onToggleNotifVibrate: () -> Unit = {},
     onToggleNotifCuyVibrate: () -> Unit = {},
+    onToggleEmoteAnimations: () -> Unit = {},
+    onSetChatFontScale: (Float) -> Unit = {},
+    onUnblockUser: (String) -> Unit = {},
+    onRelayInputChange: (String) -> Unit = {},
+    onAddRelay: () -> Unit = {},
+    onRemoveRelay: (String) -> Unit = {},
+    onResetRelays: () -> Unit = {},
+    onTestRelays: () -> Unit = {},
+    onExportActiveRoom: () -> Unit = {},
+    onClearActiveRoomHistory: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onOpenUpdateRelease: () -> Unit = {},
     onDismissUpdate: () -> Unit = {},
@@ -1235,6 +1754,33 @@ private fun SettingsOverlay(
         SettingToggleRow("Getar", state.notifVibrateEnabled && state.notifEnabled, onToggleNotifVibrate, enabled = state.notifEnabled)
         SettingToggleRow("Getar Beritme CUY", state.notifCuyVibrateEnabled && state.notifEnabled, onToggleNotifCuyVibrate, enabled = state.notifEnabled)
 
+        Text("Tampilan Chat", style = IrcMonospaceSmallStyle, color = RircMuted)
+        SettingToggleRow("Animasi Emote", state.emoteAnimationsEnabled, onToggleEmoteAnimations)
+        Text("Ukuran Font: ${String.format("%.2f", state.chatFontScale)}x", style = IrcMonospaceSmallStyle, color = RircOffWhite)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onSetChatFontScale(state.chatFontScale - 0.05f) }, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("A-") }
+            Button(onClick = { onSetChatFontScale(1.0f) }, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Normal") }
+            Button(onClick = { onSetChatFontScale(state.chatFontScale + 0.05f) }, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("A+") }
+        }
+
+        Text("Daftar Diblokir", style = IrcMonospaceSmallStyle, color = RircMuted)
+        if (state.blockedUsers.isEmpty()) {
+            Text("Tidak ada pengguna diblokir.", style = IrcMonospaceSmallStyle, color = RircOffWhite)
+        } else {
+            state.blockedUsers.forEach { blocked ->
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(blocked.nick, style = IrcMonospaceSmallStyle, color = RircOffWhite, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { onUnblockUser(blocked.pubKey) }) { Text("Buka blokir", color = RircRed) }
+                }
+            }
+        }
+
+        Text("Riwayat Chat", style = IrcMonospaceSmallStyle, color = RircMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onExportActiveRoom, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Ekspor Room") }
+            Button(onClick = onClearActiveRoomHistory, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Bersihkan Room") }
+        }
+
         Text("Media & Penyimpanan Lokal", style = IrcMonospaceSmallStyle, color = RircMuted)
         if (confirmClear) {
             Text("Hapus cache media/avatar akun ini?", style = IrcMonospaceSmallStyle, color = RircOffWhite)
@@ -1249,8 +1795,27 @@ private fun SettingsOverlay(
         Text("Cadangan Lokal", style = IrcMonospaceSmallStyle, color = RircMuted)
         Button(onClick = onOpenBackup, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite), modifier = Modifier.fillMaxWidth()) { Text("Cadangan Akun (RIRC_BK1)") }
 
-        Text("Server Obrolan", style = IrcMonospaceSmallStyle, color = RircMuted)
-        Text(state.activeRelayLabel.ifBlank { "Server Obrolan" }, style = IrcMonospaceSmallStyle, color = RircOffWhite)
+        Text("Server Relay (Nostr)", style = IrcMonospaceSmallStyle, color = RircMuted)
+        val relays = if (state.configuredRelays.isNotEmpty()) state.configuredRelays else state.relayStatuses.map { it.url }
+        relays.forEach { relay ->
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(relay, style = IrcMonospaceSmallStyle, color = RircOffWhite, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = { onRemoveRelay(relay) }) { Text("Hapus", color = RircRed) }
+            }
+        }
+        OutlinedTextField(
+            value = state.relayInputDraft,
+            onValueChange = onRelayInputChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("wss://relay.example.com", style = IrcMonospaceSmallStyle) },
+            singleLine = true,
+            textStyle = IrcMonospaceSmallStyle,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onAddRelay, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Tambah") }
+            Button(onClick = onTestRelays, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Tes/Ulang") }
+            Button(onClick = onResetRelays, colors = ButtonDefaults.buttonColors(containerColor = RircNavy, contentColor = RircWhite)) { Text("Reset") }
+        }
 
         Text("Pembaruan Aplikasi", style = IrcMonospaceSmallStyle, color = RircMuted)
         if (state.isCheckingUpdate) {

@@ -113,6 +113,7 @@ data class ChatUser(
     val verifiedLabel: String? = null, // Label awam; detail teknis (NIP-05/npub) ada di /whois.
     val location: String = "",
     val avatarPath: String? = null,
+    val lastSeenEpochSec: Long = 0L,
 ) {
     val rolePrefix: String
         get() = when (role) {
@@ -121,11 +122,24 @@ data class ChatUser(
             UserRole.TRUSTED -> "+"
             UserRole.REGULAR -> ""
         }
+
+    fun isOnline(nowEpochSec: Long = System.currentTimeMillis() / 1000): Boolean {
+        if (lastSeenEpochSec <= 0L) return false
+        return (nowEpochSec - lastSeenEpochSec) <= 5 * 60L
+    }
+}
+
+enum class MessageDeliveryStatus {
+    PENDING,
+    SENT,
+    FAILED,
 }
 
 data class ReplyPreview(
     val authorNick: String,
     val message: String,
+    val targetEventId: String? = null,
+    val targetPubKey: String? = null,
 )
 
 data class ChatMessage(
@@ -138,6 +152,9 @@ data class ChatMessage(
     val kind: ChatMessageKind = ChatMessageKind.MESSAGE,
     val isMine: Boolean = false,
     val replyTo: ReplyPreview? = null,
+    val senderPubKey: String? = null,
+    val deliveryStatus: MessageDeliveryStatus? = null,
+    val reactions: Map<String, Int> = emptyMap(),
 )
 
 sealed interface RircChatRow {
@@ -164,6 +181,9 @@ sealed interface RircChatRow {
         val replyTo: ReplyPreview? = null,
         val mediaUrl: String? = null,
         val mediaLocalPath: String? = null,
+        val senderPubKey: String? = null,
+        val deliveryStatus: MessageDeliveryStatus? = null,
+        val reactions: Map<String, Int> = emptyMap(),
     ) : RircChatRow
 }
 
@@ -230,6 +250,7 @@ data class RircUiState(
     val profileLocationInput: String = "",
     val profileAvatarPath: String? = null,
     val selectedProfileUser: ChatUser? = null,
+    val selectedMessageForAction: RircChatRow.Message? = null,
     val viewerMediaUrl: String? = null,
     val viewerMediaLocalPath: String? = null,
     val isPrivacyOpen: Boolean = false,
@@ -237,6 +258,15 @@ data class RircUiState(
     val notifSoundEnabled: Boolean = true,
     val notifVibrateEnabled: Boolean = true,
     val notifCuyVibrateEnabled: Boolean = true,
+
+    // Tampilan
+    val chatFontScale: Float = 1.0f,
+    val emoteAnimationsEnabled: Boolean = true,
+    val blockedUsers: List<ChatUser> = emptyList(),
+
+    // Relay manual
+    val configuredRelays: List<String> = emptyList(),
+    val relayInputDraft: String = "",
 
     // Pembaruan aplikasi (GitHub Releases)
     val updateAvailable: Boolean = false,
@@ -260,7 +290,7 @@ data class RircUiState(
             }.thenBy { it.nick.lowercase() }
         )
 
-    val activeUserCount: Int = visibleUsers.size
+    val activeUserCount: Int = visibleUsers.count { it.isOnline() }
 
     val activeConversation: RircConversationState
         get() = conversations[activeTabId] ?: RircConversationState(key = activeTabKey)
