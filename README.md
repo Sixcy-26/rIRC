@@ -6,6 +6,8 @@
 [![Version](https://img.shields.io/badge/version-1.0.4-B91C1C)](./CHANGELOG.md)
 [![Distribusi](https://img.shields.io/badge/Distribusi-GitHub%20Releases-B91C1C?logo=github&logoColor=white)](https://github.com/Sixcy-26/rIRC/releases)
 
+> Open-source Android IRC-style chat app built with Kotlin + Jetpack Compose (Material 3), powered by Nostr.
+
 > Obrolan gaya IRC yang terasa akrab, tampil modern, dan dibuat mandiri untuk Android.
 
 ```text
@@ -18,7 +20,9 @@
 +------------------------------------------------------------------+
 ```
 
-**rIRC** (`com.sixcy.randooomirc`) adalah aplikasi obrolan Android mandiri (terpisah dari Randooom 2.0) berbasis Nostr. Fokusnya: bahasa Indonesia yang mudah dipahami, room yang rapi, dan kontrol data lokal yang jelas.
+**rIRC** (`com.sixcy.randooomirc`) adalah **aplikasi chat Android open-source bergaya IRC** (terpisah dari Randooom 2.0) berbasis **Nostr**. Fokusnya: bahasa Indonesia yang mudah dipahami, room/channel yang rapi, perintah IRC sederhana, dan kontrol data lokal yang jelas.
+
+**Keywords:** Android IRC chat app, Kotlin, Jetpack Compose, Nostr, messaging app, open-source, chat channel, DM.
 
 ## Kenapa rIRC?
 
